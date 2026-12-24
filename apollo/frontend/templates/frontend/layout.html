@@ -102,7 +102,7 @@
                     <ul class="navbar-nav order-2 align-items-lg-center">
                         {%- if current_user and current_user.is_authenticated %}
                         <li class="nav-item mr-lg-2">
-                            <a class="nav-link" href="javascript:;" data-toggle="modal" data-target="#pairPhoneModal" title="{{ _('Pair Companion Android Phone') }}">
+                            <a class="nav-link js-open-pair-modal" href="#" data-toggle="modal" data-target="#pairPhoneModal" title="{{ _('Pair Companion Android Phone') }}">
                                 <i class="fa fa-mobile mr-1 text-muted" id="navPairedPhoneDot"></i><span>{{ _('Pair Phone') }}</span>
                             </a>
                         </li>
@@ -114,7 +114,7 @@
                             <div class="dropdown-menu {{ 'dropdown-menu-left' if g.locale.text_direction == 'rtl' else 'dropdown-menu-right' }}">
                                 <a class="dropdown-item disabled" href="#">{{ current_user.email }}</a>
                                 <div class="dropdown-divider"></div>
-                                <a class="dropdown-item" href="javascript:;" data-toggle="modal" data-target="#pairPhoneModal"><i class="fa fa-qrcode mr-1"></i> {{ _('Pair Companion Phone') }}</a>
+                                <a class="dropdown-item js-open-pair-modal" href="#" data-toggle="modal" data-target="#pairPhoneModal"><i class="fa fa-qrcode mr-1"></i> {{ _('Pair Companion Phone') }}</a>
                                 <div class="dropdown-divider"></div>
                                 {%- if current_menu.submenu('user.events').visible %}
                                 <a class="dropdown-item" href="{{ current_menu.submenu('user.events').url }}">{{ current_menu.submenu('user.events').text }}</a>
@@ -182,8 +182,8 @@
     <script type="text/javascript" src="{{ asset_url_for('scripts.js') }}" charset="utf-8"></script>
     {%- endif %}
     {%- block scripts -%}{%- endblock -%}
-    {% from 'frontend/macros/companion_phone_macros.html' import render_pair_phone_modal_and_scripts %}
-    {{ render_pair_phone_modal_and_scripts() }}
+    {% from 'frontend/macros/companion_phone_macros.html' import render_pair_phone_modal_and_scripts with context %}
+    {{ render_pair_phone_modal_and_scripts(current_user) }}
     {% if not debug and ga_key %}
     <script type="text/javascript">
       var _gaq = _gaq || [];

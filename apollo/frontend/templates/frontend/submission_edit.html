@@ -1,7 +1,7 @@
 {% extends 'frontend/layout.html' -%}
 {% from 'frontend/macros/submission_field_macros.html' import render_field %}
 {% from 'frontend/macros/submission_components.html' import section_navigation, failed_qa_checks %}
-{% from 'frontend/macros/companion_phone_macros.html' import render_call_log_section %}
+{% from 'frontend/macros/companion_phone_macros.html' import render_call_log_section with context %}
 {%- set form, siblings, master = submission.form, submission.siblings, submission.master %}
 
 
