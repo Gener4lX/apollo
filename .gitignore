@@ -23,3 +23,5 @@ pip-selfcheck.json
 share/
 uploads/
 version.ini
+firebase-service-account.json
+apollocompanionapp-*.json
