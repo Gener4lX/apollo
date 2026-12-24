@@ -1947,9 +1947,25 @@
         async saveSubmissionToDatabase(submission, reset) {
           let instance = this;
 
-          db.transaction('rw', db.submissions, () => {
-            db.submissions.put(submission);
-          });
+          try {
+            let savedId = await db.transaction('rw', db.submissions, () => {
+              return db.submissions.put(submission);
+            });
+            if (savedId !== undefined && !submission.id) {
+              submission.id = savedId;
+            }
+          } catch (e) {
+            // ignore IndexedDB transient write errors
+          }
+
+          let idx = (instance.submissions || []).findIndex(
+            s => (submission.id && s.id === submission.id) || (submission.uuid && s.uuid === submission.uuid)
+          );
+          if (idx >= 0) {
+            instance.$set(instance.submissions, idx, submission);
+          } else if (Array.isArray(instance.submissions)) {
+            instance.submissions.push(submission);
+          }
 
           if (reset) {
             instance.clearCurrentForm();

@@ -468,14 +468,28 @@
         </thead>
         <tbody>
           {% for incident in incidents %}
-          {% for group in incident.form.data.groups[:1] %}
-          {% for field in group.fields[:1] %}
-          {%- set field_options = field.options|reverse_dict() if field.options else None %}
-          {% if field.tag in incident.data %}
+          {%- set ns = namespace(matched_field=None, matched_val=None) -%}
+          {%- for grp in (incident.form.data.groups or []) -%}
+            {%- for fld in (grp.fields or []) -%}
+              {%- if ns.matched_field is none and fld.tag in (incident.data or {}) and incident.data[fld.tag] not in (None, '', []) -%}
+                {%- set ns.matched_field = fld -%}
+                {%- set ns.matched_val = incident.data[fld.tag] -%}
+              {%- endif -%}
+            {%- endfor -%}
+          {%- endfor -%}
           <tr>
             <td class="text-monospace text-right"><a href="{{ url_for('submissions.submission_edit', submission_id=incident.id) }}">{{ incident.id }}</a></td>
             <td class="text-monospace">{{ incident.form.prefix }}</td>
-            <td class="text-monospace"><strong>{{ incident.data[field.tag] }}</strong> &mdash; {{ field_options[incident.data[field.tag]] if field_options else field.description }}</td>
+            <td class="text-monospace">
+              {%- if ns.matched_field -%}
+                {%- set field_options = ns.matched_field.options|reverse_dict() if ns.matched_field.options else None -%}
+                <strong>{{ ns.matched_val }}</strong> &mdash; {{ field_options[ns.matched_val] if (field_options and ns.matched_val in field_options) else ns.matched_field.description }}
+              {%- elif incident.incident_description -%}
+                {{ incident.incident_description }}
+              {%- else -%}
+                {{ incident.form.name }}
+              {%- endif -%}
+            </td>
             <td class="text-monospace text-center">
               {%- set status = incident.incident_status -%}
               {%- if status == 'confirmed' -%}
@@ -491,9 +505,6 @@
             <td class="text-monospace timestamp-date" data-timestamp="{{ incident.created|timestamp }}">{{ incident.created.strftime('%b %d %Y') }}</td>
             <td class="text-monospace timestamp-time" data-timestamp="{{ incident.created|timestamp }}">{{ incident.created.strftime('%I:%M %p') }}</td>
           </tr>
-          {% endif %}
-          {% endfor %}
-          {% endfor %}
           {% else %}
           <tr class="table-warning">
             <td class="text-center text-muted" colspan="6">{{ _('No Data Available') }}</td>

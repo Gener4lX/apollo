@@ -151,6 +151,13 @@ def new_form(view):
 
     form = models.Form(deployment_id=g.event.deployment_id)
     web_form.populate_obj(form)
+    linked_inc_id = (form.data or {}).get("incident_form_id")
+    if linked_inc_id and form.events:
+        inc_form = models.Form.query.filter_by(id=int(linked_inc_id), form_type="INCIDENT").first()
+        if inc_form is not None:
+            for ev in form.events:
+                if inc_form not in ev.forms:
+                    ev.forms.append(inc_form)
     form.save()
 
     # add default role permissions for this form
@@ -200,6 +207,13 @@ def edit_form(view, form_id):
         return view.render(template_name, **context)
 
     web_form.populate_obj(form)
+    linked_inc_id = (form.data or {}).get("incident_form_id")
+    if linked_inc_id and form.events:
+        inc_form = models.Form.query.filter_by(id=int(linked_inc_id), form_type="INCIDENT").first()
+        if inc_form is not None:
+            for ev in form.events:
+                if inc_form not in ev.forms:
+                    ev.forms.append(inc_form)
     form.save()
 
     return redirect(url_for("formsview.index"))

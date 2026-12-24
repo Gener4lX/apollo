@@ -301,7 +301,7 @@ def submission_list(form_id):
                 models.Submission.form == form,
                 models.Submission.event_id == event.id,
             )
-            .join(models.Location, models.Submission.location_id == models.Location.id)
+            .outerjoin(models.Location, models.Submission.location_id == models.Location.id)
             .join(models.Participant, models.Submission.participant_id == models.Participant.id)
             .outerjoin(descendants, descendants.c.descendant_id == models.Submission.location_id)
         )
@@ -312,19 +312,19 @@ def submission_list(form_id):
                 models.Submission.form == form,
                 models.Submission.event_id == event.id,
             )
-            .join(models.Location, models.Submission.location_id == models.Location.id)
+            .outerjoin(models.Location, models.Submission.location_id == models.Location.id)
             .join(models.Participant, models.Submission.participant_id == models.Participant.id)
             .join(models.PhoneContact, models.PhoneContact.participant_id == models.Participant.id)
         )
     else:
         queryset = (
-            models.Submission.query.select_from(models.Submission, models.Location, models.Participant)
+            models.Submission.query.select_from(models.Submission)
             .filter(
                 models.Submission.submission_type == "O",
                 models.Submission.form == form,
                 models.Submission.event_id == event.id,
             )
-            .join(models.Location, models.Submission.location_id == models.Location.id)
+            .outerjoin(models.Location, models.Submission.location_id == models.Location.id)
             .join(models.Participant, models.Submission.participant_id == models.Participant.id)
         )
 
@@ -606,15 +606,32 @@ def submission_edit(submission_id):
 
         messages = split_messages.with_entities(models.Message, OutboundMsg).order_by(models.Message.received.desc())
 
-        incident_forms = models.Form.query.filter(
-            models.Form.events.contains(submission.event), models.Form.form_type == "INCIDENT"
-        )  # noqa
-        incidents = models.Submission.query.filter(
-            models.Submission.event == submission.event,  # noqa
-            models.Submission.location == submission.location,  # noqa
-            models.Submission.participant == submission.participant,  # noqa
-            models.Submission.form_id.in_([f.id for f in incident_forms]),
-        ).order_by(desc(models.Submission.created))
+        incident_form_ids = {
+            f.id
+            for f in models.Form.query.filter(
+                models.Form.events.contains(submission.event), models.Form.form_type == "INCIDENT"
+            )
+        }
+        configured_inc_id = (submission.form.data or {}).get("incident_form_id")
+        if configured_inc_id:
+            try:
+                incident_form_ids.add(int(configured_inc_id))
+            except (TypeError, ValueError):
+                pass
+
+        if incident_form_ids:
+            inc_query = models.Submission.query.filter(
+                models.Submission.event == submission.event,
+                models.Submission.submission_type == "O",
+                models.Submission.form_id.in_(incident_form_ids),
+            )
+            if submission.participant_id is not None:
+                inc_query = inc_query.filter(models.Submission.participant_id == submission.participant_id)
+            else:
+                inc_query = inc_query.filter(models.Submission.location == submission.location)
+            incidents = inc_query.order_by(desc(models.Submission.created))
+        else:
+            incidents = models.Submission.query.filter(sa.false())
         changelog = models.SubmissionVersion.query.filter(
             models.SubmissionVersion.submission == submission, models.SubmissionVersion.channel == "WEB"
         ).order_by(desc(models.SubmissionVersion.timestamp))

@@ -474,15 +474,19 @@ def submission():
 
             linked_flag["checklist_submission_uuid"] = str(linked_chk.uuid) if linked_chk.uuid else None
 
-        # the submission event is determined by taking the intersection
-        # of form events, participant events and concurrent events
-        # and taking the last event ordered by descending end date
-        event = (
-            current_events.join(Event.forms)
-            .filter(Event.forms.contains(form), Event.participant_set_id == participant.participant_set_id)
-            .order_by(Event.end.desc())
-            .first()
-        )
+        # Prefer the linked checklist submission's event so the incident always lands
+        # in the exact same event being monitored on the Apollo dashboard.
+        event = None
+        if raw_linked_flag is not None and linked_chk is not None and linked_chk.event and not linked_chk.event.is_hidden:
+            event = linked_chk.event
+
+        if event is None:
+            event = (
+                current_events.join(Event.forms)
+                .filter(Event.forms.contains(form), Event.participant_set_id == participant.participant_set_id)
+                .order_by(Event.end.desc())
+                .first()
+            )
         if event is None:
             event = (
                 Event.query.join(Event.forms)
@@ -501,6 +505,24 @@ def submission():
         if event is None:
             submission = None
         else:
+            # Ensure the incident form is attached to the event so it appears under Critical Incidents menu/list
+            if form not in event.forms:
+                event.forms.append(form)
+                db.session.add(event)
+
+            target_location = (
+                (linked_chk.location if (raw_linked_flag is not None and linked_chk is not None) else None)
+                or participant.location
+            )
+            if target_location is None and event.location_set_id:
+                from apollo.locations.models import Location as LocationModel
+
+                target_location = (
+                    LocationModel.query.filter_by(location_set_id=event.location_set_id)
+                    .order_by(LocationModel.id.asc())
+                    .first()
+                )
+
             existing_linked_incident = None
             if linked_flag is not None:
                 candidate_incidents = (
@@ -519,20 +541,31 @@ def submission():
                         existing_linked_incident = cand
                         break
 
+            auto_desc = None
+            if linked_flag is not None:
+                tag_str = ", ".join(linked_flag.get("tags") or [])
+                desc_str = linked_flag.get("qa_description") or linked_flag.get("qa_check_name") or ""
+                auto_desc = f"[{tag_str}] {desc_str}".strip() if tag_str else desc_str
+
             if existing_linked_incident is not None:
                 submission = existing_linked_incident
+                if submission.location is None and target_location is not None:
+                    submission.location = target_location
+                if not submission.incident_description and auto_desc:
+                    submission.incident_description = auto_desc
             else:
                 initial_extra = {"linked_flag": linked_flag} if linked_flag is not None else {}
                 submission = Submission(
                     submission_type="O",
                     form=form,
                     participant=participant,
-                    location=participant.location,
+                    location=target_location,
                     created=current_timestamp(),
                     event=event,
                     deployment_id=event.deployment_id,
                     data={},
                     extra_data=initial_extra,
+                    incident_description=auto_desc,
                 )
 
     # if submission is None, there's no submission
@@ -558,7 +591,7 @@ def submission():
                 except Exception:
                     pass
         elif field["type"] == "integer":
-            value = payload.get("tag")
+            value = payload.get(tag)
             if value is not None:
                 try:
                     payload2[tag] = int(value)
@@ -609,7 +642,15 @@ def submission():
             submission.save()
         else:
             query = Submission.query.filter_by(id=submission.id)
-            update_params = {"data": data, "unreachable": False}
+            update_params = {
+                "data": data,
+                "unreachable": False,
+                "participant_updated": submission.participant_updated,
+            }
+            if submission.location_id is not None:
+                update_params["location_id"] = submission.location_id
+            if submission.incident_description is not None:
+                update_params["incident_description"] = submission.incident_description
             if geopoint is not None:
                 update_params["geom"] = geopoint
             update_params["extra_data"] = (submission.extra_data or {}).copy()
