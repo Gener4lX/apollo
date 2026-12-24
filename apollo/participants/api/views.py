@@ -275,7 +275,32 @@ def _get_form_data(participant: Participant):
         .order_by(FormAlias.id, Submission.serial_no)
     )
 
-    all_forms = checklist_forms + incident_forms.all() + survey_forms
+    seen_inc_ids = set()
+    all_incident_forms = []
+    for inc in incident_forms.all():
+        if inc.id not in seen_inc_ids:
+            seen_inc_ids.add(inc.id)
+            all_incident_forms.append(inc)
+
+    linked_inc_ids = {
+        int(f.data["incident_form_id"])
+        for f in checklist_forms
+        if isinstance(f.data, dict) and str(f.data.get("incident_form_id") or "").isdigit()
+    }
+    missing_inc_ids = linked_inc_ids - seen_inc_ids
+    if missing_inc_ids:
+        extra_incs = (
+            Form.query.filter(
+                Form.id.in_(missing_inc_ids),
+                Form.form_type == "INCIDENT",
+                Form.is_hidden == False,  # noqa
+            )
+            .order_by(Form.name, Form.id)
+            .all()
+        )
+        all_incident_forms.extend(extra_incs)
+
+    all_forms = checklist_forms + all_incident_forms + survey_forms
 
     serials = [{"form": pair[0], "serial": pair[1]} for pair in form_ids_with_serials]
 
@@ -283,7 +308,9 @@ def _get_form_data(participant: Participant):
 
 
 def _get_existing_submissions(participant: Participant):
-    """Return existing checklist/survey submissions on the server for this participant."""
+    """Return existing checklist, survey, and incident submissions on the server for this participant."""
+    from apollo.submissions.api.views import extract_submission_flags
+
     EventAlias = aliased(Event, flat=True)
     FormAlias = aliased(Form, flat=True)
 
@@ -297,7 +324,7 @@ def _get_existing_submissions(participant: Participant):
             and_(EventAlias.participant_set_id == participant.participant_set_id, Submission.event_id == EventAlias.id),
         )
         .join(FormAlias, Submission.form_id == FormAlias.id)
-        .filter(FormAlias.form_type.in_(["CHECKLIST", "SURVEY"]), FormAlias.is_hidden == False)  # noqa
+        .filter(FormAlias.form_type.in_(["CHECKLIST", "SURVEY", "INCIDENT"]), FormAlias.is_hidden == False)  # noqa
         .order_by(Submission.id.desc())
         .all()
     )
@@ -305,20 +332,31 @@ def _get_existing_submissions(participant: Participant):
     result = []
     seen = set()
     for sub in rows:
-        key = (sub.form_id, sub.serial_no)
+        form_type_code = getattr(sub.form.form_type, "code", str(sub.form.form_type))
+        if form_type_code == "INCIDENT":
+            key = ("INCIDENT", sub.id)
+        else:
+            key = (sub.form_id, sub.serial_no)
         if key in seen:
             continue
         seen.add(key)
-        if not sub.data and not sub.participant_updated:
+
+        if form_type_code != "INCIDENT" and not sub.data and not sub.participant_updated:
             continue
+
+        flags = extract_submission_flags(sub, participant) if form_type_code == "CHECKLIST" else []
+        updated_dt = sub.participant_updated or sub.created
         result.append(
             {
                 "form": sub.form_id,
-                "type": getattr(sub.form.form_type, "code", str(sub.form.form_type)),
+                "type": form_type_code,
                 "serial": sub.serial_no,
                 "data": dict(sub.data) if sub.data else {},
                 "uuid": str(sub.uuid) if sub.uuid else None,
-                "updated": sub.participant_updated.isoformat() if sub.participant_updated else None,
+                "updated": updated_dt.isoformat() if updated_dt else None,
+                "passedQA": len(flags) == 0,
+                "flags": flags,
+                "linked_flag": (sub.extra_data or {}).get("linked_flag"),
             }
         )
 

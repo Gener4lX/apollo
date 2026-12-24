@@ -439,6 +439,11 @@ class FormForm(SecureForm):
     quality_checks_enabled = wtforms.BooleanField(
         _("QA Enabled"), description=_("Whether to enable quality assurance or not.")
     )
+    incident_form_id = wtforms.SelectField(
+        _("Critical Incident Form"),
+        choices=[("", "")],
+        description=_("Optional: Incident form opened in the PWA when a checklist answer is flagged by QA."),
+    )
     show_map = wtforms.BooleanField(
         _("Show Map View"), description=_("Whether to display the map view for submissions or not.")
     )  # noqa

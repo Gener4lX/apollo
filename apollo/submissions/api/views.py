@@ -21,6 +21,7 @@ from apollo.api.decorators import protect
 from apollo.core import csrf, db
 from apollo.deployments.models import Event
 from apollo.formsframework.forms import filter_form, filter_participants
+from apollo.formsframework.models import Form
 from apollo.frontend import permissions
 from apollo.frontend.helpers import DictDiffer
 from apollo.odk.utils import make_message_text
@@ -28,7 +29,8 @@ from apollo.participants.models import Participant
 from apollo.services import messages
 from apollo.submissions.api.schema import SubmissionSchema
 from apollo.submissions.models import QUALITY_STATUSES, Submission, SubmissionImageAttachment, SubmissionVersion
-from apollo.submissions.qa.query_builder import qa_status
+from apollo.submissions.qa.query_builder import get_inline_qa_status, qa_status
+from apollo.submissions.qa_flags import build_flag_entry, same_linked_flag, sanitize_linked_flag
 from apollo.utils import current_timestamp
 
 
@@ -124,6 +126,82 @@ class SubmissionListResource(BaseListResource):
         return query
 
 
+def resolve_incident_form_id_for_checklist(form: Form, participant: Participant = None):
+    """Return the Critical Incident form ID configured for ``form`` (or fallback to the event's INCIDENT form)."""
+    if form is None:
+        return None
+
+    configured_id = (form.data or {}).get("incident_form_id")
+    if configured_id:
+        try:
+            inc_form = Form.query.filter(
+                Form.id == int(configured_id),
+                Form.form_type == "INCIDENT",
+                Form.is_hidden == False,  # noqa
+            ).first()
+            if inc_form is not None:
+                return inc_form.id
+        except (TypeError, ValueError):
+            pass
+
+    query = Form.query.join(Event, Form.events).filter(
+        Form.form_type == "INCIDENT",
+        Form.is_hidden == False,  # noqa
+        Event.is_hidden == False,  # noqa
+    )
+    if participant is not None:
+        inc_form = (
+            query.filter(Event.participant_set_id == participant.participant_set_id)
+            .order_by(Form.id.asc())
+            .first()
+        )
+        if inc_form is not None:
+            return inc_form.id
+
+    form_event_ids = [ev.id for ev in (form.events or []) if not ev.is_hidden]
+    if form_event_ids:
+        inc_form = query.filter(Event.id.in_(form_event_ids)).order_by(Form.id.asc()).first()
+        if inc_form is not None:
+            return inc_form.id
+
+    return None
+
+
+def extract_submission_flags(submission: Submission, participant: Participant = None):
+    """Return detailed flag entries for all FLAGGED QA checks on a checklist submission."""
+    if submission is None or submission.form is None:
+        return []
+
+    form = submission.form
+    form_type_code = getattr(form.form_type, "code", str(form.form_type))
+    if form_type_code != "CHECKLIST" or not form.quality_checks:
+        return []
+
+    incident_form_id = resolve_incident_form_id_for_checklist(form, participant or submission.participant)
+    fields_by_tag = {tag: (form.get_field_by_tag(tag) or {}) for tag in (form.tags or [])}
+    verified_fields = set(submission.verified_fields or [])
+
+    flags = []
+    for check in form.quality_checks:
+        try:
+            result, used_tags = get_inline_qa_status(submission, check)
+        except Exception:
+            continue
+
+        if result is True and not set(used_tags).issubset(verified_fields):
+            flags.append(
+                build_flag_entry(
+                    check=check,
+                    used_tags=used_tags,
+                    fields_by_tag=fields_by_tag,
+                    submission_data=submission.data or {},
+                    incident_form_id=incident_form_id,
+                )
+            )
+
+    return flags
+
+
 @jwt_required()
 def checklist_qa_status(uuid):
     """Retrieve QA status for a checklist."""
@@ -152,8 +230,9 @@ def checklist_qa_status(uuid):
         [qa_status(submission, check) for check in form.quality_checks] if form.quality_checks else []
     )
     passed_qa = QUALITY_STATUSES["FLAGGED"] not in submission_qa_status
+    flags = extract_submission_flags(submission, participant)
 
-    response_body = {"message": gettext("Ok"), "status": "ok", "passedQA": passed_qa}
+    response_body = {"message": gettext("Ok"), "status": "ok", "passedQA": passed_qa, "flags": flags}
 
     return jsonify(response_body)
 
@@ -174,6 +253,7 @@ def submission():
     form_id = request_data.get("form")
     form_serial = request_data.get("serial")
     payload = request_data.get("data")
+    raw_linked_flag = request_data.get("linked_flag")
     participant_uuid = get_jwt_identity()
 
     try:
@@ -185,6 +265,7 @@ def submission():
         response.status_code = HTTPStatus.BAD_REQUEST
         return response
 
+    linked_checklist_event = None
     form = filter_form(form_id)
     if form is None and form_id:
         form = (
@@ -197,6 +278,35 @@ def submission():
             )
             .first()
         )
+    if form is None and form_id and isinstance(raw_linked_flag, dict):
+        chk_id = raw_linked_flag.get("checklist_form_id")
+        if chk_id:
+            chk_form = (
+                Form.query.join(Event, Form.events)
+                .filter(
+                    Form.id == chk_id,
+                    Form.is_hidden == False,  # noqa
+                    Event.participant_set_id == participant.participant_set_id,
+                    Event.is_hidden == False,  # noqa
+                )
+                .first()
+            )
+            if chk_form is not None and str((chk_form.data or {}).get("incident_form_id") or "") == str(form_id):
+                form = Form.query.filter(
+                    Form.id == form_id,
+                    Form.form_type == "INCIDENT",
+                    Form.is_hidden == False,  # noqa
+                ).first()
+                if form is not None:
+                    linked_checklist_event = (
+                        Event.query.filter(
+                            Event.forms.contains(chk_form),
+                            Event.participant_set_id == participant.participant_set_id,
+                            Event.is_hidden == False,  # noqa
+                        )
+                        .order_by(Event.end.desc(), Event.id.desc())
+                        .first()
+                    )
     if form is None:
         response_body = {"message": gettext("Invalid form"), "status": "error"}
 
@@ -209,7 +319,7 @@ def submission():
     current_events = Event.overlapping_events(current_event)
     event_ids = current_events.with_entities(Event.id)
 
-    has_event_for_form = (
+    has_event_for_form = linked_checklist_event is not None or (
         Event.query.filter(
             Event.forms.contains(form),
             Event.participant_set_id == participant.participant_set_id,
@@ -330,6 +440,40 @@ def submission():
                 .first()
             )
     else:
+        linked_flag = None
+        if raw_linked_flag is not None:
+            linked_flag = sanitize_linked_flag(raw_linked_flag)
+            if linked_flag is None:
+                response_body = {"message": gettext("Invalid linked checklist flag"), "status": "error"}
+                response = jsonify(response_body)
+                response.status_code = HTTPStatus.BAD_REQUEST
+                return response
+
+            linked_chk = None
+            if linked_flag.get("checklist_submission_uuid"):
+                linked_chk = Submission.query.filter_by(
+                    uuid=linked_flag["checklist_submission_uuid"],
+                    participant_id=participant.id,
+                    submission_type="O",
+                ).first()
+            if linked_chk is None:
+                linked_chk = (
+                    Submission.query.filter_by(
+                        participant_id=participant.id,
+                        form_id=linked_flag["checklist_form_id"],
+                        submission_type="O",
+                    )
+                    .order_by(Submission.id.desc())
+                    .first()
+                )
+            if linked_chk is None:
+                response_body = {"message": gettext("Invalid checklist"), "status": "error"}
+                response = jsonify(response_body)
+                response.status_code = HTTPStatus.BAD_REQUEST
+                return response
+
+            linked_flag["checklist_submission_uuid"] = str(linked_chk.uuid) if linked_chk.uuid else None
+
         # the submission event is determined by taking the intersection
         # of form events, participant events and concurrent events
         # and taking the last event ordered by descending end date
@@ -339,20 +483,57 @@ def submission():
             .order_by(Event.end.desc())
             .first()
         )
+        if event is None:
+            event = (
+                Event.query.join(Event.forms)
+                .filter(
+                    Event.forms.contains(form),
+                    Event.participant_set_id == participant.participant_set_id,
+                    Event.is_hidden == False,  # noqa
+                )
+                .order_by(Event.end.desc(), Event.id.desc())
+                .first()
+            )
+
+        if event is None:
+            event = linked_checklist_event
 
         if event is None:
             submission = None
         else:
-            submission = Submission(
-                submission_type="O",
-                form=form,
-                participant=participant,
-                location=participant.location,
-                created=current_timestamp(),
-                event=event,
-                deployment_id=event.deployment_id,
-                data={},
-            )
+            existing_linked_incident = None
+            if linked_flag is not None:
+                candidate_incidents = (
+                    Submission.query.filter_by(
+                        participant_id=participant.id,
+                        form_id=form.id,
+                        event_id=event.id,
+                        submission_type="O",
+                    )
+                    .order_by(Submission.id.desc())
+                    .all()
+                )
+                for cand in candidate_incidents:
+                    cand_link = (cand.extra_data or {}).get("linked_flag")
+                    if same_linked_flag(cand_link, linked_flag):
+                        existing_linked_incident = cand
+                        break
+
+            if existing_linked_incident is not None:
+                submission = existing_linked_incident
+            else:
+                initial_extra = {"linked_flag": linked_flag} if linked_flag is not None else {}
+                submission = Submission(
+                    submission_type="O",
+                    form=form,
+                    participant=participant,
+                    location=participant.location,
+                    created=current_timestamp(),
+                    event=event,
+                    deployment_id=event.deployment_id,
+                    data={},
+                    extra_data=initial_extra,
+                )
 
     # if submission is None, there's no submission
     if submission is None:
@@ -411,7 +592,7 @@ def submission():
     for attachment in deleted_attachments:
         db.session.delete(attachment)
 
-    if data != payload2:
+    if data != payload2 or submission.id is None:
         data.update(payload2)
         submission.participant_updated = current_timestamp()
         submission.update_group_timestamps(data)
@@ -431,10 +612,11 @@ def submission():
             update_params = {"data": data, "unreachable": False}
             if geopoint is not None:
                 update_params["geom"] = geopoint
-            update_params["extra_data"] = submission.extra_data.copy()
+            update_params["extra_data"] = (submission.extra_data or {}).copy()
             query.update(update_params, synchronize_session="fetch")
             db.session.commit()
 
+        db.session.refresh(submission)
         submission.update_related(data)
         if submission.master is not None:
             submission.update_master_offline_status()
@@ -469,6 +651,7 @@ def submission():
         [qa_status(submission, check) for check in form.quality_checks] if form.quality_checks else []
     )
     passed_qa = QUALITY_STATUSES["FLAGGED"] not in submission_qa_status
+    flags = extract_submission_flags(submission, participant)
 
     # return the submission ID so that any updates
     # (for example, sending attachments) can be done
@@ -478,6 +661,8 @@ def submission():
         "submission": submission.id,
         "postedFields": posted_fields,
         "passedQA": passed_qa,
+        "flags": flags,
+        "linked_flag": (submission.extra_data or {}).get("linked_flag"),
         "_id": submission.uuid,
     }
 

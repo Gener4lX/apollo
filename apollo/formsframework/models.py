@@ -101,6 +101,23 @@ class Form(Resource):
         """String representation."""
         return self.name
 
+    @property
+    def incident_form_id(self):
+        val = (self.data or {}).get("incident_form_id")
+        return str(val) if val else ""
+
+    @incident_form_id.setter
+    def incident_form_id(self, value):
+        updated = dict(self.data or {})
+        if value not in (None, "", 0, "0"):
+            try:
+                updated["incident_form_id"] = int(value)
+            except (TypeError, ValueError):
+                updated.pop("incident_form_id", None)
+        else:
+            updated.pop("incident_form_id", None)
+        self.data = updated
+
     def _populate_field_cache(self):
         if self.data:
             self._field_cache = {f["tag"]: f for g in self.data.get("groups", []) for f in g.get("fields", [])}
@@ -465,5 +482,7 @@ class FormBuilderSerializer(object):
             if hasattr(form, "_schema_cache"):
                 delattr(form, "_schema_cache")
 
-        form.data = {"groups": groups}
+        existing_data = dict(form.data or {})
+        existing_data["groups"] = groups
+        form.data = existing_data
         form.save()

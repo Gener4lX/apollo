@@ -127,7 +127,19 @@ def new_form(view):
 
     breadcrumbs = [{"text": _("Forms"), "url": url_for("formsview.index")}, _("Create Form")]
 
+    incident_choices = [("", _("Auto (event incident form)"))] + [
+        (str(inc.id), inc.name)
+        for inc in models.Form.query.filter(
+            models.Form.deployment_id == g.event.deployment_id,
+            models.Form.form_type == "INCIDENT",
+            models.Form.is_hidden == False,  # noqa
+        )
+        .order_by(models.Form.name, models.Form.id)
+        .all()
+    ]
+
     web_form = FormForm()
+    web_form.incident_form_id.choices = incident_choices
     web_form.vote_shares.choices = []
     web_form.turnout_fields.choices = []
     web_form.result_images.choices = []
@@ -156,7 +168,18 @@ def edit_form(view, form_id):
     form = models.Form.query.filter_by(id=form_id).first_or_404()
     breadcrumbs = [{"text": _("Forms"), "url": url_for("formsview.index")}, _("Edit Form")]
     field_options = [("", "")] + [(tag, tag) for tag in form.tags]
+    incident_choices = [("", _("Auto (event incident form)"))] + [
+        (str(inc.id), inc.name)
+        for inc in models.Form.query.filter(
+            models.Form.deployment_id == form.deployment_id,
+            models.Form.form_type == "INCIDENT",
+            models.Form.is_hidden == False,  # noqa
+        )
+        .order_by(models.Form.name, models.Form.id)
+        .all()
+    ]
     web_form = FormForm(obj=form)
+    web_form.incident_form_id.choices = incident_choices
     web_form.accredited_voters_tag.choices = field_options
     web_form.blank_votes_tag.choices = field_options
     web_form.invalid_votes_tag.choices = field_options
