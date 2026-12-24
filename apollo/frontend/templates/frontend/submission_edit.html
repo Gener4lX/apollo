@@ -1,6 +1,7 @@
 {% extends 'frontend/layout.html' -%}
 {% from 'frontend/macros/submission_field_macros.html' import render_field %}
 {% from 'frontend/macros/submission_components.html' import section_navigation, failed_qa_checks %}
+{% from 'frontend/macros/companion_phone_macros.html' import render_call_log_section %}
 {%- set form, siblings, master = submission.form, submission.siblings, submission.master %}
 
 
@@ -94,37 +95,41 @@
   {%- endif %}
   <tr class="important">
     <th class="col-2">{{ _('Participant') }}</th>
-    <td>{% if submission.participant %}<strong>{{ submission.participant.name }}</strong> &mdash; <strong>{{ submission.participant.participant_id }}</strong>{%- if submission.participant.primary_phone %} ({{ submission.participant.primary_phone }}){%- endif %}
+    <td>{% if submission.participant %}<strong>{{ submission.participant.name }}</strong> &mdash; <strong>{{ submission.participant.participant_id }}</strong>{%- if submission.participant.primary_phone %} ({{ submission.participant.primary_phone }}) <button type="button" class="btn btn-sm btn-outline-success py-0 px-2 ml-1 js-initiate-call" data-submission-id="{{ submission.id }}" data-participant-id="{{ submission.participant.id }}" data-phone="{{ submission.participant.primary_phone }}" title="{{ _('Call observer via paired Android phone') }}"><i class="fa fa-phone"></i> {{ _('Call') }}</button>{%- endif %}
     <input type="hidden" name="{{ submission_form['participant'].name }}" value="{{ submission_form['participant'].data.id|default('__None', true) }}" />
     {%- else -%}{{ submission_form.participant(class_='select2-container span4 input-xlarge select2 select2-observers') }}{% endif %}</td>
     {%- if form.form_type == 'CHECKLIST' and not form.untrack_data_conflicts -%}
     {%- for sib in siblings -%}
-    <td>{% if sib.participant %}<strong>{{ sib.participant.name }}</strong> &mdash; <strong>{{ sib.participant.participant_id }}</strong>{% if sib.participant.primary_phone %} ({{ sib.participant.primary_phone }}){% endif %}{% endif %}</td>
+    <td>{% if sib.participant %}<strong>{{ sib.participant.name }}</strong> &mdash; <strong>{{ sib.participant.participant_id }}</strong>{% if sib.participant.primary_phone %} ({{ sib.participant.primary_phone }}) <button type="button" class="btn btn-sm btn-outline-success py-0 px-2 ml-1 js-initiate-call" data-submission-id="{{ sib.id }}" data-participant-id="{{ sib.participant.id }}" data-phone="{{ sib.participant.primary_phone }}" title="{{ _('Call observer via paired Android phone') }}"><i class="fa fa-phone"></i> {{ _('Call') }}</button>{% endif %}{% endif %}</td>
     {%- endfor -%}
     {%- endif -%}
   </tr>
   <tr>
     <th>{{ _('Last Contacted') }}</th>
-    <td>{% if submission.participant.last_contacted %}<span class="tonow" data-timestamp="{{ submission.participant.last_contacted|timestamp }}">{{ submission.participant.last_contacted.strftime('%b %d, %Y %I:%M %p') }}</span>{% else %}{{ _('-') }}{% endif %}</td>
+    <td>{% if submission.participant and submission.participant.last_contacted %}<span class="tonow" data-timestamp="{{ submission.participant.last_contacted|timestamp }}">{{ submission.participant.last_contacted.strftime('%b %d, %Y %I:%M %p') }}</span>{% else %}{{ _('-') }}{% endif %}</td>
     {%- if form.form_type == 'CHECKLIST' and not form.untrack_data_conflicts -%}
     {%- for sib in siblings -%}
-    <td>{% if sib.participant.last_contacted %}<span class="tonow" data-timestamp="{{ sib.participant.last_contacted|timestamp }}">{{ sib.participant.last_contacted.strftime('%b %d, %Y %I:%M %p') }}</span>{% else %}{{ _('-') }}{% endif %}</td>
+    <td>{% if sib.participant and sib.participant.last_contacted %}<span class="tonow" data-timestamp="{{ sib.participant.last_contacted|timestamp }}">{{ sib.participant.last_contacted.strftime('%b %d, %Y %I:%M %p') }}</span>{% else %}{{ _('-') }}{% endif %}</td>
     {%- endfor -%}
     {%- endif -%}
   </tr>
   <tr>
     <th>{{ _('Texted Phone') }}</th>
-    <td>{% if submission.last_phone_number %}<strong>{{ submission.last_phone_number }}</strong> <a href="javascript:;" {%- if not perms.edit_participant.can() %} style="pointer-events:none"{% endif %} id="toggle_verification" data-participant="{{ submission.participant.id }}" data-phone="{{ submission.last_phone_number }}"><span id="toggle_verification_badge" class="badge badge-pill {% if submission.sender_verified %}badge-success{% else %}badge-warning{% endif %}">{% if submission.sender_verified %}{{ _('Verified') }}{% else %}{{ _('Unverified') }}{% endif %}</span></a> <div class="spinner-grow spinner-grow-sm inline-block invisible" id="toggle_verification_spinner" role="status"><span class="sr-only">Loading...</span></div>{% else %}{{ _('-') }}{% endif %}</td>
+    <td>{% if submission.last_phone_number %}<strong>{{ submission.last_phone_number }}</strong> <a href="javascript:;" {%- if not perms.edit_participant.can() %} style="pointer-events:none"{% endif %} id="toggle_verification" data-participant="{{ submission.participant.id if submission.participant else '' }}" data-phone="{{ submission.last_phone_number }}"><span id="toggle_verification_badge" class="badge badge-pill {% if submission.sender_verified %}badge-success{% else %}badge-warning{% endif %}">{% if submission.sender_verified %}{{ _('Verified') }}{% else %}{{ _('Unverified') }}{% endif %}</span></a> <button type="button" class="btn btn-sm btn-outline-success py-0 px-2 ml-1 js-initiate-call" data-submission-id="{{ submission.id }}" data-participant-id="{{ submission.participant.id if submission.participant else '' }}" data-phone="{{ submission.last_phone_number }}" title="{{ _('Call texted phone via paired Android phone') }}"><i class="fa fa-phone"></i> {{ _('Call') }}</button> <div class="spinner-grow spinner-grow-sm inline-block invisible" id="toggle_verification_spinner" role="status"><span class="sr-only">Loading...</span></div>{% else %}{{ _('-') }}{% endif %}</td>
     {%- if form.form_type == 'CHECKLIST' and not form.untrack_data_conflicts -%}
     {%- for sib in siblings -%}
-    <td>{% if sib.last_phone_number %}<strong>{{ sib.last_phone_number }}</strong> {% if sib.sender_verified %}<span id="phone_verification_status" class="badge badge-pill badge-success">{{ _('Verified') }}</span>{% else %}<span id="phone_verification_status" class="badge badge-pill badge-warning">{{ _('Unverified') }}</span>{% endif %}{% else %}{{ _('-') }}{% endif %}</td>
+    <td>{% if sib.last_phone_number %}<strong>{{ sib.last_phone_number }}</strong> {% if sib.sender_verified %}<span id="phone_verification_status" class="badge badge-pill badge-success">{{ _('Verified') }}</span>{% else %}<span id="phone_verification_status" class="badge badge-pill badge-warning">{{ _('Unverified') }}</span>{% endif %} <button type="button" class="btn btn-sm btn-outline-success py-0 px-2 ml-1 js-initiate-call" data-submission-id="{{ sib.id }}" data-participant-id="{{ sib.participant.id if sib.participant else '' }}" data-phone="{{ sib.last_phone_number }}" title="{{ _('Call texted phone via paired Android phone') }}"><i class="fa fa-phone"></i> {{ _('Call') }}</button>{% else %}{{ _('-') }}{% endif %}</td>
     {%- endfor -%}
     {%- endif -%}
   </tr>
   <tr>
     <th>{{ _('Other Phones') }}</th>
     <td>
-      {% if submission.participant and submission.participant.other_phones %}{{ submission.participant.other_phones|join(', ') }}{% else %}{{ _('-') }}{% endif %}
+      {% if submission.participant and submission.participant.other_phones -%}
+        {%- for alt_phone in submission.participant.other_phones -%}
+          <span class="mr-2">{{ alt_phone }} <button type="button" class="btn btn-sm btn-outline-success py-0 px-1 js-initiate-call" data-submission-id="{{ submission.id }}" data-participant-id="{{ submission.participant.id }}" data-phone="{{ alt_phone }}" title="{{ _('Call alternate phone') }}"><i class="fa fa-phone"></i></button></span>
+        {%- endfor -%}
+      {%- else %}{{ _('-') }}{% endif %}
     </td>
     {%- if form.form_type == 'CHECKLIST' and not form.untrack_data_conflicts -%}
     {%- for sib in siblings -%}
@@ -547,34 +552,7 @@
     </div>
   </div>
   <div class="tab-pane fade" id="calllog-panel" role="tabpanel" aria-labelledby="calllog-tab">
-    <div class="table-responsive">
-      <table class="table table-hover">
-        <thead class="thead-light">
-          <tr>
-            <th scope="col" class="col-2">{{ _('User') }}</th>
-            <th scope="col" class="col-2">{{ _('Date') }}</th>
-            <th scope="col" class="col-1">{{ _('Time') }}</th>
-            <th scope="col">{{ _('Note') }}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for call in call_log %}
-          <tr>
-            <td class="text-monospace">{{ call.user.email }}</td>
-            <td class="text-monospace timestamp-date" data-timestamp="{{ call.created|timestamp }}">{{ call.created.strftime('%b %d %Y') }}</td>
-            <td class="text-monospace timestamp-time" data-timestamp="{{ call.created|timestamp }}">{{ call.created.strftime('%I:%M %p') }}</td>
-            <td class="text-monospace">
-              {% if call.description %}{{ call.description }}{% else %}<em class="text-muted">-</em>{% endif %}
-            </td>
-          </tr>
-          {% else %}
-          <tr class="table-warning">
-            <td class="text-center text-muted" colspan="4">{{ _('No Data Available') }}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
+    {{ render_call_log_section(submission, call_log, perms, current_user) }}
   </div>
   <div class="tab-pane fade" id="map-panel" role="tabpanel" aria-labelledby="map-tab">
     {%- set submission_coordinates = submission.coordinates %}
@@ -728,6 +706,10 @@
     </div>
     {%- endif %}
 
+    <div class="mt-3">
+      {{ render_call_log_section(submission, call_log|default([]), perms, current_user) }}
+    </div>
+
   </div>
 </div>
 {%- endif %}
@@ -745,7 +727,7 @@
       <div class="modal-body mb-n2">
         <div class="form-group">
           <label for="calllog_description">{{ _('Note') }}</label>
-          <textarea id="calllog_description" class="form-control" rows="5" data-participant="{{ submission.participant.id }}"></textarea>
+          <textarea id="calllog_description" class="form-control" rows="5" data-participant="{{ submission.participant.id if submission.participant else '' }}" data-submission="{{ submission.id }}"></textarea>
           <small class="form-text text-muted">
             {% trans %}You may (optionally) include details of your call or interaction with the participant here.{% endtrans %}
           </small>
@@ -1473,13 +1455,15 @@
     });
 
     $('#contactSaveBtn').click(function() {
-      var description = $('#calllog_description').val(), participant = $('#calllog_description').data('participant');
+      var description = $('#calllog_description').val(),
+          participant = $('#calllog_description').data('participant'),
+          submissionId = $('#calllog_description').data('submission');
 
       $.ajax({
         url: "{{ url_for('participants.log_call') }}",
         type: 'POST',
         dataType: "json",
-        data: {description: description, participant: participant},
+        data: {description: description, participant: participant, submission: submissionId},
         beforeSend: function (xhr, settings) {
           $('#contactSaveBtn').attr('disabled', 'disabled');
           $('#calllog_description').attr('disabled', 'disabled');
@@ -1491,6 +1475,9 @@
       }).done(function(data) {
         $('#calllog_description').val("");
         $('#addCallLogModal').modal('hide');
+        if (window.ApolloCompanion && window.ApolloCompanion.refreshSubmissionCalls) {
+          window.ApolloCompanion.refreshSubmissionCalls();
+        }
       }).always(function () {
         // Re-enable
         $('#calllog_description').removeAttr('disabled');

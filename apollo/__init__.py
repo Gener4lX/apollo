@@ -122,6 +122,7 @@ def create_app(settings_override=None):
             + "*.googletagmanager.com "
             + "cdn.heapanalytics.com heapanalytics.com "
             + "'unsafe-inline' 'unsafe-eval' data:; img-src * data: blob:; "
+            + "media-src 'self' blob: data:; "
             + f"connect-src 'self' {sentry_host}; "
         )
         return response

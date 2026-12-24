@@ -33,7 +33,8 @@
         </div>
         {%- endfor -%}
 
-        <h6 class="mb-3">{{ _('All Phones') }}</h6>
+        <h6 class="mb-2">{{ _('All Phones') }}</h6>
+        <div id="callActionBanner" class="alert d-none py-2 mb-2" role="alert"></div>
         <table class="table">
           <thead>
           <tr>
@@ -45,7 +46,16 @@
           <tbody>
           {% for p_phone in participant.phone_contacts %}
           <tr>
-          <td>{{ p_phone.number }}</td>
+          <td>
+            {{ p_phone.number }}
+            <button type="button"
+                    class="btn btn-sm btn-outline-success py-0 px-2 ml-2 js-initiate-call"
+                    data-participant-id="{{ participant.id }}"
+                    data-phone="{{ p_phone.number }}"
+                    title="{{ _('Call via paired Android phone') }}">
+              <i class="fa fa-phone"></i> {{ _('Call') }}
+            </button>
+          </td>
           <td>{{ p_phone.updated|datetimeformat }}</td>
           <td class="text-center">{% if p_phone.verified %}<i class="fa fa-check-circle text-success"></i>{% else %}<i class="fa fa-minus-circle text-danger"></i>{% endif %}</td>
           </tr>

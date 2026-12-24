@@ -23,6 +23,7 @@ APPLICATIONS = (
     "apollo.sse",
     "apollo.pwa",
     "apollo.odk",
+    "apollo.calls",
 )
 
 VERSION = metadata.version("apollo")
@@ -187,6 +188,9 @@ TASK_STATUS_TTL = config("TASK_STATUS_TTL", cast=int, default=300)  # in seconds
 # attachment settings
 BASE_UPLOAD_PATH = Path(config("DEFAULT_STORAGE_PATH", default=DEFAULT_UPLOAD_PATH))
 IMAGE_UPLOAD_PATH = Path(config("IMAGES_STORAGE_PATH", default=BASE_UPLOAD_PATH.joinpath("images")))
+CALL_RECORDINGS_UPLOAD_PATH = Path(
+    config("CALL_RECORDINGS_STORAGE_PATH", default=BASE_UPLOAD_PATH.joinpath("call_recordings"))
+)
 ATTACHMENTS_USE_S3 = config("ATTACHMENTS_USE_S3", cast=config.boolean, default=False)
 
 # WTF_CSRF_CHECK_DEFAULT = False
@@ -253,3 +257,12 @@ MOBILE_AUTH_ENABLED = config("MOBILE_AUTH_ENABLED", cast=config.boolean, default
 
 # PWA WEB-UI Settings
 ALLOW_IMAGE_GALLERY_UPLOAD = config("ALLOW_IMAGE_GALLERY_UPLOAD", cast=config.boolean, default=False)
+
+# Companion Android App & Firebase Cloud Messaging (FCM HTTP v1) Settings
+FIREBASE_CREDENTIALS = config(
+    "FIREBASE_CREDENTIALS",
+    default=config("GOOGLE_APPLICATION_CREDENTIALS", default=""),
+)
+FIREBASE_CREDENTIALS_JSON = config("FIREBASE_CREDENTIALS_JSON", default="")
+FIREBASE_PROJECT_ID = config("FIREBASE_PROJECT_ID", default="")
+PAIRING_TOKEN_TTL_SECONDS = config("PAIRING_TOKEN_TTL_SECONDS", cast=int, default=900)

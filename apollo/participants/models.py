@@ -345,22 +345,93 @@ class PhoneContact(BaseModel):
 
 
 class ContactHistory(BaseModel):
+    __tablename__ = 'contact_history'
+
+    CALL_STATUSES = (
+        ('INITIATED', _('Initiated')),
+        ('COMPLETED', _('Completed')),
+        ('NO_ANSWER', _('No Answer')),
+        ('FAILED', _('Failed')),
+    )
+
     id = db.Column(db.Integer, nullable=False, primary_key=True)
     participant_id = db.Column(
         db.Integer, db.ForeignKey('participant.id', ondelete='CASCADE'),
-        nullable=False)
+        nullable=True)
+    submission_id = db.Column(
+        db.Integer, db.ForeignKey('submission.id', ondelete='SET NULL'),
+        nullable=True, index=True)
     user_id = db.Column(
         db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'),
         nullable=False)
+    phone_number = db.Column(db.String(64), nullable=True)
+    observer_name = db.Column(db.String(255), nullable=True)
+    status = db.Column(db.String(32), nullable=True, index=True)
+    duration_seconds = db.Column(db.Integer, nullable=True)
+    started_at = db.Column(db.DateTime, nullable=True)
+    ended_at = db.Column(db.DateTime, nullable=True)
+    audio_file_path = db.Column(db.String(512), nullable=True)
+    audio_original_filename = db.Column(db.String(255), nullable=True)
+    audio_content_type = db.Column(db.String(128), nullable=True)
+    audio_file_size = db.Column(db.Integer, nullable=True)
+    fcm_message_id = db.Column(db.String(255), nullable=True)
     description = db.Column(db.String)
     created = db.Column(
         db.DateTime, nullable=False, default=utils.current_timestamp)
+    updated = db.Column(
+        db.DateTime, nullable=True, onupdate=utils.current_timestamp)
 
     participant = db.relationship(
         'Participant',
         backref=db.backref('contact_history', cascade='all, delete',
                            passive_deletes=True))
+    submission = db.relationship(
+        'Submission',
+        backref=db.backref('call_logs', passive_deletes=True))
     user = db.relationship(
         'User',
         backref=db.backref('contact_history', cascade='all, delete',
                            passive_deletes=True))
+
+    @property
+    def has_audio(self) -> bool:
+        return bool(self.audio_file_path)
+
+    @property
+    def effective_timestamp(self):
+        return self.started_at or self.created
+
+    @property
+    def formatted_duration(self) -> str:
+        from apollo.calls.helpers import format_duration
+
+        return format_duration(self.duration_seconds)
+
+    @property
+    def clerk_display_name(self) -> str:
+        if not self.user:
+            return ''
+        return self.user.display_name
+
+    @property
+    def resolved_observer_name(self) -> str:
+        if self.observer_name:
+            return self.observer_name
+        if self.participant:
+            p_name = (self.participant.name or '').strip()
+            p_code = (self.participant.participant_id or '').strip()
+            if p_name and p_code:
+                return f'{p_name} ({p_code})'
+            return p_name or p_code
+        return ''
+
+    @property
+    def resolved_phone_number(self) -> str:
+        if self.phone_number:
+            return self.phone_number
+        if self.participant and self.participant.primary_phone:
+            return self.participant.primary_phone
+        if self.submission and self.submission.last_phone_number:
+            return self.submission.last_phone_number
+        return ''
+

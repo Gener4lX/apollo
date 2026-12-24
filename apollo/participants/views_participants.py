@@ -591,13 +591,34 @@ def log_call():
     """Adds a call log for the participant."""
     if request.accept_mimetypes.accept_json:
         participant_id = request.form.get("participant")
+        submission_id = request.form.get("submission")
         description = request.form.get("description")
 
         participant = Participant.query.get_or_404(participant_id)
         user = current_user._get_current_object()
-        contact = models.ContactHistory(participant=participant, user=user, description=description)
+        submission = None
+        if submission_id:
+            try:
+                submission = Submission.query.filter_by(
+                    id=int(submission_id), deployment_id=user.deployment_id
+                ).first()
+            except (TypeError, ValueError):
+                submission = None
+
+        contact = models.ContactHistory(
+            participant=participant,
+            submission=submission,
+            user=user,
+            phone_number=participant.primary_phone,
+            observer_name=f"{participant.name} ({participant.participant_id})"
+            if participant.name
+            else participant.participant_id,
+            description=description,
+        )
 
         contact.save()
-        return "1"
+        from apollo.calls.views_calls import serialize_call
+
+        return {"status": "ok", "call": serialize_call(contact, viewer=user)}
     else:
         abort(400)

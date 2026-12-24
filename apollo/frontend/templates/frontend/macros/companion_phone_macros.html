@@ -1,0 +1,580 @@
+{% macro render_call_status_badge(status) -%}
+  {%- if status == 'COMPLETED' -%}
+    <span class="badge badge-pill badge-success">{{ _('Completed') }}</span>
+  {%- elif status == 'INITIATED' -%}
+    <span class="badge badge-pill badge-info"><i class="fa fa-spinner fa-spin mr-1"></i>{{ _('Initiated') }}</span>
+  {%- elif status == 'NO_ANSWER' -%}
+    <span class="badge badge-pill badge-warning">{{ _('No Answer') }}</span>
+  {%- elif status == 'FAILED' -%}
+    <span class="badge badge-pill badge-danger">{{ _('Failed') }}</span>
+  {%- else -%}
+    <span class="badge badge-pill badge-secondary">{{ _('Note') }}</span>
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro render_call_log_section(submission, call_log, perms, current_user) -%}
+{%- set primary_dial_phone = (submission.participant.primary_phone if (submission.participant and submission.participant.primary_phone) else submission.last_phone_number) -%}
+{%- set can_download = (current_user.is_admin() or perms.export_submissions.can() or perms.edit_submission.can()) -%}
+<div class="companion-calllog-wrapper" id="companionCallLogRoot" data-submission-id="{{ submission.id }}" data-can-download="{{ '1' if can_download else '0' }}">
+  <div class="d-flex flex-wrap justify-content-between align-items-center bg-light border rounded px-3 py-2 mb-2">
+    <div class="d-flex align-items-center my-1">
+      <strong class="mr-2"><i class="fa fa-phone text-success mr-1"></i>{{ _('Observer Call Log') }}</strong>
+      <span class="badge badge-light border text-muted js-paired-device-pill" style="cursor: pointer;" data-toggle="modal" data-target="#pairPhoneModal">
+        <i class="fa fa-mobile mr-1"></i><span class="js-paired-device-text">{{ _('Checking paired phone...') }}</span>
+      </span>
+    </div>
+    <div class="d-flex flex-wrap align-items-center my-1">
+      {%- if primary_dial_phone %}
+      <button type="button"
+              class="btn btn-sm btn-success mr-2 js-initiate-call"
+              data-submission-id="{{ submission.id }}"
+              data-participant-id="{{ submission.participant.id if submission.participant else '' }}"
+              data-phone="{{ primary_dial_phone }}"
+              data-observer-name="{{ (submission.participant.name ~ ' (' ~ submission.participant.participant_id ~ ')') if submission.participant else '' }}">
+        <i class="fa fa-phone mr-1"></i>{{ _('Call Observer') }} ({{ primary_dial_phone }})
+      </button>
+      {%- endif %}
+      <button type="button" class="btn btn-sm btn-outline-primary mr-2" data-toggle="modal" data-target="#pairPhoneModal">
+        <i class="fa fa-qrcode mr-1"></i>{{ _('Pair Phone') }}
+      </button>
+      {%- if submission.participant %}
+      <button type="button" class="btn btn-sm btn-outline-secondary mr-2" data-toggle="modal" data-target="#addCallLogModal">
+        <i class="fa fa-sticky-note-o mr-1"></i>{{ _('Add Note') }}
+      </button>
+      {%- endif %}
+      <button type="button" class="btn btn-sm btn-outline-secondary" id="refreshCallLogBtn" title="{{ _('Refresh Call Log') }}">
+        <i class="fa fa-refresh"></i>
+      </button>
+    </div>
+  </div>
+
+  <div id="callActionBanner" class="alert d-none py-2 mb-2" role="alert"></div>
+
+  <div class="table-responsive">
+    <table class="table table-hover align-middle" id="callLogTable">
+      <thead class="thead-light">
+        <tr>
+          <th scope="col">{{ _('Clerk') }}</th>
+          <th scope="col">{{ _('Observer & Phone') }}</th>
+          <th scope="col">{{ _('Timestamp') }}</th>
+          <th scope="col" class="text-center">{{ _('Status') }}</th>
+          <th scope="col" class="text-right">{{ _('Duration') }}</th>
+          <th scope="col" style="min-width: 280px;">{{ _('Recording / Notes') }}</th>
+        </tr>
+      </thead>
+      <tbody id="callLogTableBody">
+        {% for call in call_log %}
+        {%- set ts = call.effective_timestamp -%}
+        <tr data-call-id="{{ call.id }}" data-call-status="{{ call.status or 'NOTE' }}">
+          <td class="align-middle">
+            <div><strong>{{ call.clerk_display_name or (call.user.email if call.user else '-') }}</strong></div>
+            {%- if call.user and call.clerk_display_name and call.clerk_display_name != call.user.email %}
+            <div class="small text-muted text-monospace">{{ call.user.email }}</div>
+            {%- endif %}
+          </td>
+          <td class="align-middle">
+            <div>{{ call.resolved_observer_name or _('Observer') }}</div>
+            {%- if call.resolved_phone_number %}
+            <div class="small text-monospace text-muted">
+              {{ call.resolved_phone_number }}
+              <button type="button"
+                      class="btn btn-link btn-sm p-0 ml-1 text-success js-initiate-call"
+                      data-submission-id="{{ submission.id }}"
+                      data-participant-id="{{ call.participant_id or (submission.participant.id if submission.participant else '') }}"
+                      data-phone="{{ call.resolved_phone_number }}"
+                      title="{{ _('Redial via paired phone') }}">
+                <i class="fa fa-phone"></i>
+              </button>
+            </div>
+            {%- endif %}
+          </td>
+          <td class="align-middle text-monospace small">
+            {%- if ts %}
+            <div class="timestamp-date" data-timestamp="{{ ts|timestamp }}">{{ ts.strftime('%b %d, %Y') }}</div>
+            <div class="text-muted timestamp-time" data-timestamp="{{ ts|timestamp }}">{{ ts.strftime('%I:%M %p') }}</div>
+            {%- else %}-{%- endif %}
+          </td>
+          <td class="align-middle text-center">
+            {{ render_call_status_badge(call.status) }}
+          </td>
+          <td class="align-middle text-right text-monospace">
+            {{ call.formatted_duration }}
+          </td>
+          <td class="align-middle">
+            {%- if call.has_audio %}
+            <div class="d-flex align-items-center flex-wrap">
+              <audio controls preload="none" class="mr-2" style="height: 34px; max-width: 260px;"
+                     src="{{ url_for('calls.stream_call_audio', call_id=call.id) }}">
+                {{ _('Your browser does not support HTML5 audio.') }}
+              </audio>
+              {%- if can_download %}
+              <a href="{{ url_for('calls.stream_call_audio', call_id=call.id, download=1) }}"
+                 class="btn btn-sm btn-outline-secondary"
+                 title="{{ _('Download Recording') }}">
+                <i class="fa fa-download"></i>
+              </a>
+              {%- endif %}
+            </div>
+            {%- endif %}
+            {%- if call.description %}
+            <div class="small {% if call.has_audio %}mt-1 text-muted{% endif %}">{{ call.description }}</div>
+            {%- elif not call.has_audio %}
+            <span class="small text-muted">
+              {%- if call.status == 'INITIATED' -%}
+                <em>{{ _('Waiting for phone to complete call & upload recording...') }}</em>
+              {%- else -%}
+                <em>{{ _('No recording uploaded') }}</em>
+              {%- endif -%}
+            </span>
+            {%- endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr class="table-warning js-empty-calllog-row">
+          <td class="text-center text-muted" colspan="6">{{ _('No Calls Logged Yet') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{%- endmacro %}
+
+{% macro render_pair_phone_modal_and_scripts() -%}
+{% if current_user and current_user.is_authenticated %}
+<div class="modal fade" id="pairPhoneModal" tabindex="-1" role="dialog" aria-labelledby="pairPhoneModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered" role="document">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="pairPhoneModalLabel">
+          <i class="fa fa-mobile mr-2 text-primary"></i>{{ _('Companion Android Phone Pairing') }}
+        </h5>
+        <button type="button" class="close" data-dismiss="modal" aria-label="{{ _('Close') }}">
+          <span aria-hidden="true">&times;</span>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="pairModalAlert" class="alert d-none py-2" role="alert"></div>
+
+        <div id="pairedDeviceCard" class="card border-success mb-3 d-none">
+          <div class="card-body py-2 px-3">
+            <div class="d-flex justify-content-between align-items-center">
+              <div>
+                <div class="text-success font-weight-bold">
+                  <i class="fa fa-check-circle mr-1"></i><span id="pairedDeviceName"></span>
+                </div>
+                <div class="small text-muted" id="pairedDeviceMeta"></div>
+              </div>
+              <button type="button" class="btn btn-sm btn-outline-danger" id="unpairDeviceBtn">
+                {{ _('Unpair') }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div id="pairQrContainer" class="text-center">
+          <p class="small text-muted mb-2">
+            {{ _('Open the Apollo Companion app on your Android phone and tap "Scan QR Code" to link your account for one-click calling and automatic call recording upload.') }}
+          </p>
+          <div id="pairQrLoading" class="py-4">
+            <div class="spinner-border text-primary" role="status"><span class="sr-only">Loading...</span></div>
+          </div>
+          <div id="pairQrReady" class="d-none">
+            <img id="pairQrImage" src="" alt="{{ _('Pairing QR Code') }}" class="img-fluid border rounded p-2 bg-white" style="max-width: 240px;" />
+            <div class="small text-muted mt-2">
+              {{ _('Server URL:') }} <code id="pairServerUrl"></code>
+            </div>
+            <div class="small text-muted mt-1">
+              {{ _('Expires in 15 minutes. You can also sign in manually in the app with your Apollo username/email and password.') }}
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer justify-content-between">
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="regeneratePairQrBtn">
+          <i class="fa fa-refresh mr-1"></i>{{ _('New QR Code') }}
+        </button>
+        <button type="button" class="btn btn-secondary" data-dismiss="modal">{{ _('Close') }}</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script type="text/javascript">
+(function () {
+  var csrfMeta = document.querySelector('meta[name="csrf-token"]');
+  var csrfToken = csrfMeta ? csrfMeta.getAttribute('content') : '';
+  var pairPollTimer = null;
+  var callLogPollTimer = null;
+
+  function escapeHtml(value) {
+    var div = document.createElement('div');
+    div.textContent = value == null ? '' : String(value);
+    return div.innerHTML;
+  }
+
+  function statusBadgeHtml(status) {
+    if (status === 'COMPLETED') {
+      return '<span class="badge badge-pill badge-success">Completed</span>';
+    } else if (status === 'INITIATED') {
+      return '<span class="badge badge-pill badge-info"><i class="fa fa-spinner fa-spin mr-1"></i>Initiated</span>';
+    } else if (status === 'NO_ANSWER') {
+      return '<span class="badge badge-pill badge-warning">No Answer</span>';
+    } else if (status === 'FAILED') {
+      return '<span class="badge badge-pill badge-danger">Failed</span>';
+    }
+    return '<span class="badge badge-pill badge-secondary">Note</span>';
+  }
+
+  function formatTimestampParts(unixSeconds, isoText) {
+    if (window.moment && unixSeconds) {
+      var m = window.moment.unix(Number(unixSeconds));
+      return { date: m.format('ll'), time: m.format('LT') };
+    }
+    if (isoText) {
+      var d = new Date(isoText);
+      if (!isNaN(d.getTime())) {
+        return { date: d.toLocaleDateString(), time: d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) };
+      }
+    }
+    return { date: '-', time: '' };
+  }
+
+  function renderCallRowHtml(call, submissionId, canDownload) {
+    var tsParts = formatTimestampParts(call.timestamp_unix, call.timestamp);
+    var clerkLine = '<div><strong>' + escapeHtml(call.clerk_name || call.clerk_email || '-') + '</strong></div>';
+    if (call.clerk_email && call.clerk_name && call.clerk_name !== call.clerk_email) {
+      clerkLine += '<div class="small text-muted text-monospace">' + escapeHtml(call.clerk_email) + '</div>';
+    }
+
+    var obsLine = '<div>' + escapeHtml(call.observer_name || 'Observer') + '</div>';
+    if (call.phone_number) {
+      obsLine += '<div class="small text-monospace text-muted">' + escapeHtml(call.phone_number) +
+        ' <button type="button" class="btn btn-link btn-sm p-0 ml-1 text-success js-initiate-call"' +
+        ' data-submission-id="' + escapeHtml(submissionId || call.submission_id || '') + '"' +
+        ' data-participant-id="' + escapeHtml(call.participant_id || '') + '"' +
+        ' data-phone="' + escapeHtml(call.phone_number) + '" title="Redial">' +
+        '<i class="fa fa-phone"></i></button></div>';
+    }
+
+    var mediaHtml = '';
+    if (call.has_audio && call.audio_url) {
+      mediaHtml += '<div class="d-flex align-items-center flex-wrap">' +
+        '<audio controls preload="none" class="mr-2" style="height: 34px; max-width: 260px;" src="' + escapeHtml(call.audio_url) + '"></audio>';
+      if (canDownload && call.download_url) {
+        mediaHtml += '<a href="' + escapeHtml(call.download_url) + '" class="btn btn-sm btn-outline-secondary" title="Download Recording"><i class="fa fa-download"></i></a>';
+      }
+      mediaHtml += '</div>';
+    }
+    if (call.description) {
+      mediaHtml += '<div class="small ' + (call.has_audio ? 'mt-1 text-muted' : '') + '">' + escapeHtml(call.description) + '</div>';
+    } else if (!call.has_audio) {
+      if (call.status === 'INITIATED') {
+        mediaHtml += '<span class="small text-muted"><em>Waiting for phone to complete call &amp; upload recording...</em></span>';
+      } else {
+        mediaHtml += '<span class="small text-muted"><em>No recording uploaded</em></span>';
+      }
+    }
+
+    return '<tr data-call-id="' + escapeHtml(call.id) + '" data-call-status="' + escapeHtml(call.status || 'NOTE') + '">' +
+      '<td class="align-middle">' + clerkLine + '</td>' +
+      '<td class="align-middle">' + obsLine + '</td>' +
+      '<td class="align-middle text-monospace small"><div>' + escapeHtml(tsParts.date) + '</div><div class="text-muted">' + escapeHtml(tsParts.time) + '</div></td>' +
+      '<td class="align-middle text-center">' + statusBadgeHtml(call.status) + '</td>' +
+      '<td class="align-middle text-right text-monospace">' + escapeHtml(call.formatted_duration || '-') + '</td>' +
+      '<td class="align-middle">' + mediaHtml + '</td>' +
+      '</tr>';
+  }
+
+  function updatePairingBadges(statusData) {
+    var pills = document.querySelectorAll('.js-paired-device-text');
+    var navDot = document.getElementById('navPairedPhoneDot');
+    var card = document.getElementById('pairedDeviceCard');
+    var nameEl = document.getElementById('pairedDeviceName');
+    var metaEl = document.getElementById('pairedDeviceMeta');
+
+    if (statusData && statusData.paired && statusData.device) {
+      var dev = statusData.device;
+      var label = 'Paired: ' + dev.device_name + (dev.has_fcm_token ? '' : ' (syncing push...)');
+      pills.forEach(function (el) { el.textContent = label; });
+      if (navDot) {
+        navDot.classList.remove('text-muted');
+        navDot.classList.add('text-success');
+      }
+      if (card) {
+        card.classList.remove('d-none');
+        if (nameEl) nameEl.textContent = dev.device_name;
+        if (metaEl) {
+          var fcmState = dev.has_fcm_token ? 'FCM push active' : 'Waiting for FCM token';
+          metaEl.textContent = fcmState;
+        }
+      }
+    } else {
+      pills.forEach(function (el) { el.textContent = 'No phone paired — click to pair'; });
+      if (navDot) {
+        navDot.classList.remove('text-success');
+        navDot.classList.add('text-muted');
+      }
+      if (card) card.classList.add('d-none');
+    }
+  }
+
+  function fetchDeviceStatus(callback) {
+    fetch("{{ url_for('calls.device_status') }}", {
+      credentials: 'same-origin',
+      headers: { 'Accept': 'application/json' }
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (data) {
+          updatePairingBadges(data);
+          if (callback) callback(data);
+        }
+      })
+      .catch(function () {});
+  }
+
+  function generatePairingQr() {
+    var loadingEl = document.getElementById('pairQrLoading');
+    var readyEl = document.getElementById('pairQrReady');
+    var alertEl = document.getElementById('pairModalAlert');
+    if (loadingEl) loadingEl.classList.remove('d-none');
+    if (readyEl) readyEl.classList.add('d-none');
+    if (alertEl) alertEl.classList.add('d-none');
+
+    fetch("{{ url_for('calls.create_device_pairing_token') }}", {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'X-CSRFToken': csrfToken
+      },
+      body: '{}'
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (loadingEl) loadingEl.classList.add('d-none');
+        if (data && data.status === 'ok') {
+          var img = document.getElementById('pairQrImage');
+          var urlCode = document.getElementById('pairServerUrl');
+          if (img) img.src = data.qr_image_data_url;
+          if (urlCode) urlCode.textContent = data.base_url;
+          if (readyEl) readyEl.classList.remove('d-none');
+        } else if (alertEl) {
+          alertEl.className = 'alert alert-danger py-2';
+          alertEl.textContent = (data && data.message) || 'Could not generate pairing QR code.';
+        }
+      })
+      .catch(function () {
+        if (loadingEl) loadingEl.classList.add('d-none');
+        if (alertEl) {
+          alertEl.className = 'alert alert-danger py-2';
+          alertEl.textContent = 'Network error while generating pairing QR code.';
+        }
+      });
+  }
+
+  function showCallBanner(level, text) {
+    var banner = document.getElementById('callActionBanner');
+    if (!banner) {
+      if (level === 'danger') window.alert(text);
+      return;
+    }
+    banner.className = 'alert alert-' + level + ' py-2 mb-2';
+    banner.textContent = text;
+  }
+
+  function refreshSubmissionCalls() {
+    var root = document.getElementById('companionCallLogRoot');
+    if (!root) return;
+    var submissionId = root.getAttribute('data-submission-id');
+    var canDownload = root.getAttribute('data-can-download') === '1';
+    if (!submissionId) return;
+
+    // Do not interrupt if an audio element is actively playing
+    var activePlayers = root.querySelectorAll('audio');
+    for (var i = 0; i < activePlayers.length; i++) {
+      if (!activePlayers[i].paused) {
+        return;
+      }
+    }
+
+    fetch('/api/submissions/' + encodeURIComponent(submissionId) + '/calls', {
+      credentials: 'same-origin',
+      headers: { 'Accept': 'application/json' }
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || !Array.isArray(data.calls)) return;
+        var tbody = document.getElementById('callLogTableBody');
+        if (!tbody) return;
+        if (data.calls.length === 0) {
+          tbody.innerHTML = '<tr class="table-warning js-empty-calllog-row"><td class="text-center text-muted" colspan="6">No Calls Logged Yet</td></tr>';
+          stopCallLogPolling();
+          return;
+        }
+        var html = '';
+        var hasInitiated = false;
+        data.calls.forEach(function (c) {
+          if (c.status === 'INITIATED') hasInitiated = true;
+          html += renderCallRowHtml(c, submissionId, canDownload);
+        });
+        tbody.innerHTML = html;
+        if (hasInitiated) {
+          ensureCallLogPolling();
+        } else {
+          stopCallLogPolling();
+        }
+      })
+      .catch(function () {});
+  }
+
+  function ensureCallLogPolling() {
+    if (callLogPollTimer) return;
+    callLogPollTimer = window.setInterval(refreshSubmissionCalls, 5000);
+  }
+
+  function stopCallLogPolling() {
+    if (callLogPollTimer) {
+      window.clearInterval(callLogPollTimer);
+      callLogPollTimer = null;
+    }
+  }
+
+  function initiateCompanionCall(btn) {
+    var submissionId = btn.getAttribute('data-submission-id') || '';
+    var participantId = btn.getAttribute('data-participant-id') || '';
+    var phone = btn.getAttribute('data-phone') || '';
+
+    // Switch to Call Log tab if present on checklists/surveys so clerk sees live progress
+    var callTab = document.getElementById('calllog-tab');
+    if (callTab && window.jQuery) {
+      window.jQuery(callTab).tab('show');
+    }
+
+    btn.disabled = true;
+    showCallBanner('info', 'Sending call trigger (' + phone + ') to your paired Android phone...');
+
+    fetch("{{ url_for('calls.initiate_call') }}", {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'X-CSRFToken': csrfToken
+      },
+      body: JSON.stringify({
+        submission_id: submissionId || null,
+        participant_id: participantId || null,
+        phone_number: phone
+      })
+    })
+      .then(function (resp) {
+        return resp.json().then(function (body) {
+          return { status: resp.status, body: body };
+        });
+      })
+      .then(function (result) {
+        btn.disabled = false;
+        var data = result.body || {};
+        if (result.status === 409 && data.code === 'NO_PAIRED_DEVICE') {
+          showCallBanner('warning', data.message || 'Please pair your Android phone first.');
+          if (window.jQuery) {
+            window.jQuery('#pairPhoneModal').modal('show');
+          }
+          return;
+        }
+        if (result.status >= 400 || data.status === 'error') {
+          showCallBanner('danger', data.message || 'Could not initiate call.');
+          refreshSubmissionCalls();
+          return;
+        }
+        if (data.warning) {
+          showCallBanner('warning', data.warning);
+        } else {
+          showCallBanner('success', 'Dialing ' + phone + ' on your paired phone. Recording will appear automatically once the call ends.');
+        }
+        refreshSubmissionCalls();
+        ensureCallLogPolling();
+      })
+      .catch(function () {
+        btn.disabled = false;
+        showCallBanner('danger', 'Network error while initiating call.');
+      });
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    fetchDeviceStatus();
+
+    var root = document.getElementById('companionCallLogRoot');
+    if (root && root.querySelector('tr[data-call-status="INITIATED"]')) {
+      ensureCallLogPolling();
+    }
+
+    var refreshBtn = document.getElementById('refreshCallLogBtn');
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', function () {
+        refreshSubmissionCalls();
+      });
+    }
+
+    var regenBtn = document.getElementById('regeneratePairQrBtn');
+    if (regenBtn) {
+      regenBtn.addEventListener('click', function () {
+        generatePairingQr();
+      });
+    }
+
+    var unpairBtn = document.getElementById('unpairDeviceBtn');
+    if (unpairBtn) {
+      unpairBtn.addEventListener('click', function () {
+        if (!window.confirm('Unpair your connected Android phone?')) return;
+        fetch("{{ url_for('calls.unpair_device') }}", {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Accept': 'application/json',
+            'X-CSRFToken': csrfToken
+          }
+        })
+          .then(function () {
+            fetchDeviceStatus();
+            generatePairingQr();
+          });
+      });
+    }
+
+    document.addEventListener('click', function (evt) {
+      var callBtn = evt.target.closest('.js-initiate-call');
+      if (callBtn) {
+        evt.preventDefault();
+        initiateCompanionCall(callBtn);
+      }
+    });
+
+    if (window.jQuery) {
+      window.jQuery('#pairPhoneModal').on('shown.bs.modal', function () {
+        fetchDeviceStatus();
+        generatePairingQr();
+        if (!pairPollTimer) {
+          pairPollTimer = window.setInterval(fetchDeviceStatus, 3000);
+        }
+      });
+      window.jQuery('#pairPhoneModal').on('hidden.bs.modal', function () {
+        if (pairPollTimer) {
+          window.clearInterval(pairPollTimer);
+          pairPollTimer = null;
+        }
+      });
+    }
+  });
+
+  window.ApolloCompanion = {
+    refreshSubmissionCalls: refreshSubmissionCalls,
+    fetchDeviceStatus: fetchDeviceStatus
+  };
+})();
+</script>
+{% endif %}
+{%- endmacro %}

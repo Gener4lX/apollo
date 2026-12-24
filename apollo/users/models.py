@@ -82,6 +82,11 @@ class User(BaseModel, UserMixin):
     roles = db.relationship("Role", backref="users", secondary=roles_users)
     permissions = db.relationship("Permission", backref="users", secondary=users_permissions)
 
+    @property
+    def display_name(self) -> str:
+        full = " ".join(part for part in (self.first_name, self.last_name) if part).strip()
+        return full or self.username or self.email or ""
+
     def is_admin(self):
         role = (
             Role.query.join(Role.users)

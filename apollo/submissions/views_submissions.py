@@ -39,6 +39,7 @@ from werkzeug.datastructures import MultiDict
 
 from apollo import models, services
 from apollo import utils as autils
+from apollo.calls.views_calls import query_calls_for_submission
 from apollo.core import db, docs
 from apollo.dal import utils
 from apollo.frontend import permissions, route
@@ -635,14 +636,12 @@ def submission_edit(submission_id):
         changelog = models.SubmissionVersion.query.filter(
             models.SubmissionVersion.submission == submission, models.SubmissionVersion.channel == "WEB"
         ).order_by(desc(models.SubmissionVersion.timestamp))
-        call_log = models.ContactHistory.query.filter(
-            models.ContactHistory.participant == submission.participant
-        ).order_by(models.ContactHistory.created.desc())
+        call_log = query_calls_for_submission(submission)
     else:
         messages = []
         incidents = []
         changelog = []
-        call_log = []
+        call_log = query_calls_for_submission(submission)
 
     sibling_submissions = submission.siblings
     master_submission = submission.master
@@ -829,6 +828,7 @@ def submission_edit(submission_id):
                     submission=submission,
                     submission_form=submission_form,
                     location_types=location_types,
+                    call_log=call_log,
                 )
         else:
             if master_submission:
