@@ -8,10 +8,11 @@ import io
 import json
 import logging
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from pathlib import Path
 from typing import Optional, Tuple
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import boto3
@@ -47,7 +48,7 @@ from apollo.calls.helpers import (
     validate_audio_filename,
     validate_call_status,
 )
-from apollo.calls.models import ClerkDevice, DevicePairingToken
+from apollo.calls.models import ClerkDevice, DevicePairingToken, now_naive_utc, to_naive_utc
 from apollo.core import csrf, db
 from apollo.frontend import permissions, route
 
@@ -83,7 +84,7 @@ def _authenticate_device() -> Optional[ClerkDevice]:
     if not device or not device.user or not device.user.active:
         return None
 
-    device.last_seen_at = utils.current_timestamp()
+    device.last_seen_at = now_naive_utc()
     db.session.commit()
     return device
 
@@ -137,6 +138,18 @@ def query_calls_for_submission(submission: models.Submission):
     )
 
 
+def _iso_utc(dt: Optional[datetime]) -> Optional[str]:
+    naive = to_naive_utc(dt)
+    return f"{naive.isoformat()}Z" if naive is not None else None
+
+
+def _unix_utc(dt: Optional[datetime]) -> Optional[int]:
+    naive = to_naive_utc(dt)
+    if naive is None:
+        return None
+    return int(naive.replace(tzinfo=timezone.utc).timestamp())
+
+
 def serialize_device(device: ClerkDevice) -> dict:
     return {
         "id": device.id,
@@ -144,8 +157,8 @@ def serialize_device(device: ClerkDevice) -> dict:
         "device_identifier": device.device_identifier,
         "has_fcm_token": bool(device.fcm_token),
         "is_active": device.is_active,
-        "paired_at": f"{device.paired_at.isoformat()}Z" if device.paired_at else None,
-        "last_seen_at": f"{device.last_seen_at.isoformat()}Z" if device.last_seen_at else None,
+        "paired_at": _iso_utc(device.paired_at),
+        "last_seen_at": _iso_utc(device.last_seen_at),
     }
 
 
@@ -178,11 +191,11 @@ def serialize_call(call: models.ContactHistory, viewer: Optional[models.User] = 
         "status": call.status or "NOTE",
         "duration_seconds": call.duration_seconds,
         "formatted_duration": format_duration(call.duration_seconds),
-        "timestamp": f"{ts.isoformat()}Z" if ts else None,
-        "timestamp_unix": int(ts.timestamp()) if ts else None,
-        "started_at": f"{call.started_at.isoformat()}Z" if call.started_at else None,
-        "ended_at": f"{call.ended_at.isoformat()}Z" if call.ended_at else None,
-        "created": f"{call.created.isoformat()}Z" if call.created else None,
+        "timestamp": _iso_utc(ts),
+        "timestamp_unix": _unix_utc(ts),
+        "started_at": _iso_utc(call.started_at),
+        "ended_at": _iso_utc(call.ended_at),
+        "created": _iso_utc(call.created),
         "description": call.description or "",
         "has_audio": call.has_audio,
         "audio_url": audio_url,
@@ -216,7 +229,7 @@ def _provision_device_for_user(
     fcm_token: Optional[str],
 ) -> Tuple[ClerkDevice, str]:
     """Activate or update a ClerkDevice for ``user`` and issue a fresh opaque access token."""
-    now = utils.current_timestamp()
+    now = now_naive_utc()
     raw_access_token = generate_secret_token(48)
     token_digest = hash_token(raw_access_token)
     clean_name = (device_name or "Android Companion Phone").strip()[:255] or "Android Companion Phone"
@@ -259,8 +272,51 @@ def _provision_device_for_user(
     return device, raw_access_token
 
 
-def _external_base_url() -> str:
-    root = url_for("dashboard.index", _external=True)
+def _external_base_url(client_base_url: Optional[str] = None) -> str:
+    candidates = [
+        (client_base_url or "").strip(),
+        (request.headers.get("Origin") or "").strip(),
+    ]
+    referer = (request.headers.get("Referer") or "").strip()
+    if referer.startswith(("https://", "http://")):
+        ref_parsed = urlparse(referer)
+        if ref_parsed.scheme and ref_parsed.netloc:
+            candidates.append(f"{ref_parsed.scheme}://{ref_parsed.netloc}")
+
+    forwarded_host = (request.headers.get("X-Forwarded-Host") or "").split(",")[0].strip()
+    forwarded_proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+    preferred_scheme = (current_app.config.get("PREFERRED_URL_SCHEME") or "https").lower()
+    if forwarded_host:
+        scheme = forwarded_proto if forwarded_proto in ("http", "https") else preferred_scheme
+        candidates.append(f"{scheme}://{forwarded_host}")
+
+    candidates.append(url_for("dashboard.index", _external=True).rstrip("/"))
+
+    root = ""
+    for candidate in candidates:
+        if not candidate.startswith(("https://", "http://")):
+            continue
+        parsed_cand = urlparse(candidate)
+        cand_host = (parsed_cand.hostname or "").lower()
+        if cand_host and cand_host not in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
+            root = f"{parsed_cand.scheme}://{parsed_cand.netloc}"
+            break
+    if not root:
+        root = candidates[-1]
+
+    parsed = urlparse(root)
+    host = (parsed.hostname or "").lower()
+    is_local = host in ("localhost", "127.0.0.1", "::1") or host.startswith(("10.", "192.168."))
+
+    if not is_local:
+        scheme = "https" if (parsed.scheme == "https" or forwarded_proto == "https" or preferred_scheme == "https") else parsed.scheme
+        # Strip internal Gunicorn container ports (5000/5001) if leaked by an upstream proxy header
+        if parsed.port in (5000, 5001):
+            root = f"{scheme}://{parsed.hostname}"
+        else:
+            netloc = parsed.netloc
+            root = f"{scheme}://{netloc}"
+
     return root.rstrip("/")
 
 
@@ -298,8 +354,9 @@ def device_status():
 @login_required
 def create_device_pairing_token():
     """Create a short-lived QR pairing token and PNG QR image for the logged-in web clerk."""
+    payload = request.get_json(silent=True) or {}
     user = current_user._get_current_object()
-    now = utils.current_timestamp()
+    now = now_naive_utc()
     ttl_seconds = int(current_app.config.get("PAIRING_TOKEN_TTL_SECONDS", 900))
     expires_at = now + timedelta(seconds=ttl_seconds)
 
@@ -314,7 +371,7 @@ def create_device_pairing_token():
     db.session.add(pairing_row)
     db.session.commit()
 
-    base_url = _external_base_url()
+    base_url = _external_base_url(payload.get("client_base_url"))
     qr_payload_dict = {
         "base_url": base_url,
         "pairing_token": raw_pairing_token,
@@ -329,7 +386,7 @@ def create_device_pairing_token():
             "status": "ok",
             "base_url": base_url,
             "pairing_token": raw_pairing_token,
-            "expires_at": f"{expires_at.isoformat()}Z",
+            "expires_at": _iso_utc(expires_at),
             "ttl_seconds": ttl_seconds,
             "qr_payload": qr_payload_dict,
             "qr_image_data_url": qr_data_url,
@@ -337,99 +394,120 @@ def create_device_pairing_token():
     )
 
 
-@csrf.exempt
 @route(bp, "/api/devices/pair", strict_slashes=False, methods=["POST"])
+@csrf.exempt
 def pair_device():
     """Exchange a one-time QR pairing token from the Android app for a device access token."""
-    payload = request.get_json(silent=True) or {}
-    raw_pairing_token = (payload.get("pairing_token") or "").strip()
-    if not raw_pairing_token:
-        return jsonify({"status": "error", "message": _("pairing_token is required.")}), HTTPStatus.BAD_REQUEST
+    try:
+        payload = request.get_json(silent=True) or {}
+        raw_pairing_token = (payload.get("pairing_token") or "").strip()
+        if not raw_pairing_token:
+            return jsonify({"status": "error", "message": _("pairing_token is required.")}), HTTPStatus.BAD_REQUEST
 
-    pairing_row = (
-        DevicePairingToken.query.options(joinedload(DevicePairingToken.user))
-        .filter_by(token_hash=hash_token(raw_pairing_token))
-        .first()
-    )
-    if not pairing_row or not pairing_row.is_valid or not pairing_row.user or not pairing_row.user.active:
-        return (
-            jsonify({"status": "error", "message": _("Invalid or expired pairing QR code. Please generate a new one.")}),
-            HTTPStatus.UNAUTHORIZED,
+        pairing_row = (
+            DevicePairingToken.query.options(joinedload(DevicePairingToken.user))
+            .filter_by(token_hash=hash_token(raw_pairing_token))
+            .first()
+        )
+        if not pairing_row or not pairing_row.is_valid or not pairing_row.user or not pairing_row.user.active:
+            return (
+                jsonify(
+                    {
+                        "status": "error",
+                        "message": _("Invalid or expired pairing QR code. Please generate a new one."),
+                    }
+                ),
+                HTTPStatus.UNAUTHORIZED,
+            )
+
+        pairing_row.used_at = now_naive_utc()
+        device, access_token = _provision_device_for_user(
+            pairing_row.user,
+            device_name=payload.get("device_name") or "Android Companion Phone",
+            device_identifier=payload.get("device_identifier"),
+            fcm_token=payload.get("fcm_token"),
         )
 
-    pairing_row.used_at = utils.current_timestamp()
-    device, access_token = _provision_device_for_user(
-        pairing_row.user,
-        device_name=payload.get("device_name") or "Android Companion Phone",
-        device_identifier=payload.get("device_identifier"),
-        fcm_token=payload.get("fcm_token"),
-    )
+        return jsonify(
+            {
+                "status": "ok",
+                "access_token": access_token,
+                "base_url": _external_base_url(),
+                "clerk": serialize_clerk(pairing_row.user),
+                "device": serialize_device(device),
+            }
+        )
+    except Exception as exc:
+        logger.exception("Unexpected error during device QR pairing")
+        db.session.rollback()
+        return (
+            jsonify({"status": "error", "message": f"Server error while pairing device: {exc}"}),
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+        )
 
-    return jsonify(
-        {
-            "status": "ok",
-            "access_token": access_token,
-            "base_url": _external_base_url(),
-            "clerk": serialize_clerk(pairing_row.user),
-            "device": serialize_device(device),
-        }
-    )
 
-
-@csrf.exempt
 @route(bp, "/api/devices/login", strict_slashes=False, methods=["POST"])
+@csrf.exempt
 def login_device():
     """Fallback username/email + password login endpoint for the Android companion app."""
-    payload = request.get_json(silent=True) or {}
-    identifier = (payload.get("username") or payload.get("email") or "").strip()
-    password = payload.get("password") or ""
+    try:
+        payload = request.get_json(silent=True) or {}
+        identifier = (payload.get("username") or payload.get("email") or "").strip()
+        password = payload.get("password") or ""
 
-    if not identifier or not password:
-        return (
-            jsonify({"status": "error", "message": _("Username/email and password are required.")}),
-            HTTPStatus.BAD_REQUEST,
+        if not identifier or not password:
+            return (
+                jsonify({"status": "error", "message": _("Username/email and password are required.")}),
+                HTTPStatus.BAD_REQUEST,
+            )
+
+        deployment = getattr(g, "deployment", None)
+        query = models.User.query.filter(
+            models.User.active.is_(True),
+            sa.or_(
+                func.lower(models.User.username) == identifier.lower(),
+                func.lower(models.User.email) == identifier.lower(),
+            ),
+        )
+        if deployment is not None:
+            deployment_user = query.filter(models.User.deployment_id == deployment.id).first()
+            user = deployment_user or query.first()
+        else:
+            user = query.first()
+
+        if not user or not user.password or not verify_and_update_password(password, user):
+            return (
+                jsonify({"status": "error", "message": _("Invalid username or password.")}),
+                HTTPStatus.UNAUTHORIZED,
+            )
+
+        device, access_token = _provision_device_for_user(
+            user,
+            device_name=payload.get("device_name") or "Android Companion Phone",
+            device_identifier=payload.get("device_identifier"),
+            fcm_token=payload.get("fcm_token"),
         )
 
-    deployment = getattr(g, "deployment", None)
-    query = models.User.query.filter(
-        models.User.active.is_(True),
-        sa.or_(
-            func.lower(models.User.username) == identifier.lower(),
-            func.lower(models.User.email) == identifier.lower(),
-        ),
-    )
-    if deployment is not None:
-        deployment_user = query.filter(models.User.deployment_id == deployment.id).first()
-        user = deployment_user or query.first()
-    else:
-        user = query.first()
-
-    if not user or not user.password or not verify_and_update_password(password, user):
+        return jsonify(
+            {
+                "status": "ok",
+                "access_token": access_token,
+                "base_url": _external_base_url(),
+                "clerk": serialize_clerk(user),
+                "device": serialize_device(device),
+            }
+        )
+    except Exception as exc:
+        logger.exception("Unexpected error during companion app login")
+        db.session.rollback()
         return (
-            jsonify({"status": "error", "message": _("Invalid username or password.")}),
-            HTTPStatus.UNAUTHORIZED,
+            jsonify({"status": "error", "message": f"Server error while signing in: {exc}"}),
+            HTTPStatus.INTERNAL_SERVER_ERROR,
         )
 
-    device, access_token = _provision_device_for_user(
-        user,
-        device_name=payload.get("device_name") or "Android Companion Phone",
-        device_identifier=payload.get("device_identifier"),
-        fcm_token=payload.get("fcm_token"),
-    )
 
-    return jsonify(
-        {
-            "status": "ok",
-            "access_token": access_token,
-            "base_url": _external_base_url(),
-            "clerk": serialize_clerk(user),
-            "device": serialize_device(device),
-        }
-    )
-
-
-@csrf.exempt
 @route(bp, "/api/devices/fcm-token", strict_slashes=False, methods=["POST", "PUT"])
+@csrf.exempt
 def update_device_fcm_token():
     """Update the active FCM registration token for the authenticated Android device."""
     device = _authenticate_device()
@@ -444,14 +522,14 @@ def update_device_fcm_token():
     device.fcm_token = fcm_token[:512]
     if payload.get("device_name"):
         device.device_name = str(payload["device_name"]).strip()[:255] or device.device_name
-    device.last_seen_at = utils.current_timestamp()
+    device.last_seen_at = now_naive_utc()
     db.session.commit()
 
     return jsonify({"status": "ok", "device": serialize_device(device)})
 
 
-@csrf.exempt
 @route(bp, "/api/devices/unpair", strict_slashes=False, methods=["POST"])
+@csrf.exempt
 def unpair_device():
     """Unpair the active companion Android device (callable from web session or Android app)."""
     device = _authenticate_device()
@@ -573,7 +651,7 @@ def initiate_call():
     else:
         observer_name = "Observer"
 
-    now = utils.current_timestamp()
+    now = now_naive_utc()
     call_record = models.ContactHistory(
         participant_id=participant.id if participant else None,
         submission_id=submission.id if submission else None,
@@ -645,15 +723,15 @@ def initiate_call():
     )
 
 
-@csrf.exempt
 @route(bp, "/api/calls/pending", strict_slashes=False, methods=["GET"])
+@csrf.exempt
 def get_pending_calls():
     """Return recently initiated calls (within last 2 minutes) for the paired clerk device."""
     device = _authenticate_device()
     if device is None:
         return jsonify({"status": "error", "message": _("Invalid or revoked device token.")}), HTTPStatus.UNAUTHORIZED
 
-    cutoff = utils.current_timestamp() - timedelta(seconds=120)
+    cutoff = now_naive_utc() - timedelta(seconds=120)
     pending_calls = (
         models.ContactHistory.query.filter(
             models.ContactHistory.user_id == device.user_id,
@@ -674,7 +752,7 @@ def get_pending_calls():
                     "phone_number": c.resolved_phone_number,
                     "observer_name": c.resolved_observer_name,
                     "submission_id": str(c.submission_id) if c.submission_id else "",
-                    "initiated_at": f"{c.created.isoformat()}Z" if c.created else None,
+                    "initiated_at": _iso_utc(c.created),
                 }
                 for c in pending_calls
             ],
@@ -739,8 +817,8 @@ def _save_uploaded_call_recording(call_record: models.ContactHistory, file_stora
     return rel_path_posix, original_filename, canonical_mime, file_size
 
 
-@csrf.exempt
 @route(bp, "/api/calls/<int:call_id>/complete", strict_slashes=False, methods=["POST"])
+@csrf.exempt
 def complete_call(call_id: int):
     """Receive call duration, status, timestamps, and optional native audio recording from Android."""
     device = _authenticate_device()
@@ -831,7 +909,7 @@ def complete_call(call_id: int):
         call_record.started_at = started_at
     if ended_at is not None:
         call_record.ended_at = ended_at
-    call_record.updated = utils.current_timestamp()
+    call_record.updated = now_naive_utc()
 
     db.session.commit()
 

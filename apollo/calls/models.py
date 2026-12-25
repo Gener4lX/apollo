@@ -1,9 +1,25 @@
 # -*- coding: utf-8 -*-
 """Models for paired clerk Android companion devices and QR pairing tokens."""
 
+from datetime import datetime, timezone
+
 from apollo import utils
 from apollo.core import db
 from apollo.dal.models import BaseModel
+
+
+def to_naive_utc(dt: datetime | None) -> datetime | None:
+    """Convert any aware or naive datetime to a naive UTC datetime for PostgreSQL TIMESTAMP columns."""
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def now_naive_utc() -> datetime:
+    """Return current UTC timestamp as naive datetime matching PostgreSQL TIMESTAMP WITHOUT TIME ZONE."""
+    return to_naive_utc(utils.current_timestamp())
 
 
 class ClerkDevice(BaseModel):
@@ -21,8 +37,8 @@ class ClerkDevice(BaseModel):
     fcm_token = db.Column(db.String(512), nullable=True)
     api_token_hash = db.Column(db.String(128), nullable=False, unique=True, index=True)
     is_active = db.Column(db.Boolean, default=True, nullable=False)
-    paired_at = db.Column(db.DateTime, nullable=False, default=utils.current_timestamp)
-    last_seen_at = db.Column(db.DateTime, nullable=False, default=utils.current_timestamp)
+    paired_at = db.Column(db.DateTime, nullable=False, default=now_naive_utc)
+    last_seen_at = db.Column(db.DateTime, nullable=False, default=now_naive_utc)
 
     user = db.relationship(
         "User",
@@ -45,7 +61,7 @@ class DevicePairingToken(BaseModel):
     token_hash = db.Column(db.String(128), nullable=False, unique=True, index=True)
     expires_at = db.Column(db.DateTime, nullable=False)
     used_at = db.Column(db.DateTime, nullable=True)
-    created = db.Column(db.DateTime, nullable=False, default=utils.current_timestamp)
+    created = db.Column(db.DateTime, nullable=False, default=now_naive_utc)
 
     user = db.relationship(
         "User",
@@ -58,4 +74,5 @@ class DevicePairingToken(BaseModel):
 
     @property
     def is_valid(self) -> bool:
-        return self.used_at is None and self.expires_at > utils.current_timestamp()
+        expires = to_naive_utc(self.expires_at)
+        return self.used_at is None and expires is not None and expires > now_naive_utc()

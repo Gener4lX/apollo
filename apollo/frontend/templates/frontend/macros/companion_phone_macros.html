@@ -350,7 +350,7 @@
         'Content-Type': 'application/json',
         'X-CSRFToken': csrfToken
       },
-      body: '{}'
+      body: JSON.stringify({ client_base_url: window.location.origin })
     })
       .then(function (r) { return r.json(); })
       .then(function (data) {
