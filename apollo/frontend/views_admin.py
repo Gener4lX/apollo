@@ -26,6 +26,7 @@ from sqlalchemy import func
 from wtforms import BooleanField, PasswordField, SelectField, SelectMultipleField, validators
 
 from apollo import models, services, settings
+from apollo.calls.admin_views import CompanionCallsAdminView
 from apollo.constants import LANGUAGE_CHOICES
 from apollo.core import admin, db, security
 from apollo.deployments.serializers import EventArchiveSerializer
@@ -896,4 +897,5 @@ admin.add_view(FormsView(name=_("Forms")))
 admin.add_view(UserAdminView(models.User, db.session, _("Users")))
 admin.add_view(RoleAdminView(models.Role, db.session, _("Roles")))
 admin.add_view(DeploymentAdminView(models.Deployment, db.session, _("Deployment")))
+admin.add_view(CompanionCallsAdminView(name=_("Companion Calls"), endpoint="companioncalls"))
 admin.add_view(TaskView(name=_("Tasks")))

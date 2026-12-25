@@ -102,11 +102,8 @@ def _resolve_authenticated_clerk() -> Tuple[Optional[models.User], Optional[Cler
 
 
 def _can_download_call_audio(user: models.User) -> bool:
-    if user.is_admin():
-        return True
-    if current_user and current_user.is_authenticated:
-        return bool(permissions.export_submissions.can() or permissions.edit_submission.can())
-    return True
+    """Only Admins are permitted to download recorded call audio files."""
+    return bool(user and user.is_admin())
 
 
 def _can_listen_call_audio(user: models.User, call: models.ContactHistory) -> bool:
@@ -221,6 +218,48 @@ def _generate_qr_data_url(payload_text: str) -> str:
     return f"data:image/png;base64,{b64}"
 
 
+def _is_truthy_flag(raw_value) -> bool:
+    if isinstance(raw_value, bool):
+        return raw_value
+    if raw_value is None:
+        return False
+    return str(raw_value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _find_conflicting_active_device(user: models.User, incoming_identifier: Optional[str]) -> Optional[ClerkDevice]:
+    """Return an active paired ClerkDevice belonging to ``user`` if it is a different physical phone."""
+    clean_identifier = (incoming_identifier or "").strip()[:128] or None
+    active_devices = (
+        ClerkDevice.query.filter_by(user_id=user.id, is_active=True)
+        .order_by(ClerkDevice.paired_at.desc())
+        .all()
+    )
+    for dev in active_devices:
+        if clean_identifier and dev.device_identifier == clean_identifier:
+            continue
+        return dev
+    return None
+
+
+def notify_and_deactivate_device(device: ClerkDevice, replaced_by_label: str) -> None:
+    """Deactivate a paired ClerkDevice and send a best-effort FCM signout notice."""
+    old_fcm = (device.fcm_token or "").strip()
+    device.is_active = False
+    if old_fcm:
+        try:
+            send_call_fcm_push(
+                old_fcm,
+                {
+                    "type": "DEVICE_REPLACED",
+                    "replaced_by": replaced_by_label,
+                    "message": f"Your Apollo account was paired on {replaced_by_label}.",
+                },
+                current_app.config,
+            )
+        except Exception as exc:
+            logger.info("Could not deliver DEVICE_REPLACED FCM notice to device %s: %s", device.id, exc)
+
+
 def _provision_device_for_user(
     user: models.User,
     *,
@@ -236,14 +275,17 @@ def _provision_device_for_user(
     clean_identifier = (device_identifier or "").strip()[:128] or None
     clean_fcm = (fcm_token or "").strip()[:512] or None
 
-    # Deactivate other active devices for this clerk so click-to-call routes unambiguously
+    # Deactivate other active devices for this clerk and notify them via FCM
     existing_devices = ClerkDevice.query.filter_by(user_id=user.id, is_active=True).all()
     reused_device = None
     for dev in existing_devices:
         if clean_identifier and dev.device_identifier == clean_identifier:
             reused_device = dev
         else:
-            dev.is_active = False
+            if dev.fcm_token and dev.fcm_token != clean_fcm:
+                notify_and_deactivate_device(dev, clean_name)
+            else:
+                dev.is_active = False
 
     if reused_device is not None:
         reused_device.device_name = clean_name
@@ -328,9 +370,24 @@ def _external_base_url(client_base_url: Optional[str] = None) -> str:
 @route(bp, "/api/devices/status", strict_slashes=False, methods=["GET"])
 def device_status():
     """Return active companion phone pairing status for the logged-in clerk or Bearer device."""
-    user, device = _resolve_authenticated_clerk()
-    if user is None:
-        return jsonify({"status": "error", "message": _("Authentication required.")}), HTTPStatus.UNAUTHORIZED
+    if _extract_bearer_token():
+        device = _authenticate_device()
+        if device is None:
+            return (
+                jsonify(
+                    {
+                        "status": "error",
+                        "code": "DEVICE_REVOKED",
+                        "message": _("This phone has been unpaired or replaced by another device."),
+                    }
+                ),
+                HTTPStatus.UNAUTHORIZED,
+            )
+        user = device.user
+    else:
+        user, device = _resolve_authenticated_clerk()
+        if user is None:
+            return jsonify({"status": "error", "message": _("Authentication required.")}), HTTPStatus.UNAUTHORIZED
 
     if device is None:
         device = (
@@ -420,6 +477,25 @@ def pair_device():
                 HTTPStatus.UNAUTHORIZED,
             )
 
+        replace_existing = _is_truthy_flag(payload.get("replace_existing"))
+        conflicting = _find_conflicting_active_device(pairing_row.user, payload.get("device_identifier"))
+        if conflicting is not None and not replace_existing:
+            # Keep pairing_row.used_at = None so confirming replacement immediately succeeds
+            return (
+                jsonify(
+                    {
+                        "status": "conflict",
+                        "code": "ALREADY_PAIRED_OTHER_DEVICE",
+                        "existing_device": serialize_device(conflicting),
+                        "message": _(
+                            "This account is already paired to %(device)s. Confirm replacement to switch active calling to this phone.",
+                            device=conflicting.device_name,
+                        ),
+                    }
+                ),
+                HTTPStatus.CONFLICT,
+            )
+
         pairing_row.used_at = now_naive_utc()
         device, access_token = _provision_device_for_user(
             pairing_row.user,
@@ -481,6 +557,24 @@ def login_device():
                 HTTPStatus.UNAUTHORIZED,
             )
 
+        replace_existing = _is_truthy_flag(payload.get("replace_existing"))
+        conflicting = _find_conflicting_active_device(user, payload.get("device_identifier"))
+        if conflicting is not None and not replace_existing:
+            return (
+                jsonify(
+                    {
+                        "status": "conflict",
+                        "code": "ALREADY_PAIRED_OTHER_DEVICE",
+                        "existing_device": serialize_device(conflicting),
+                        "message": _(
+                            "This account is already paired to %(device)s. Confirm replacement to switch active calling to this phone.",
+                            device=conflicting.device_name,
+                        ),
+                    }
+                ),
+                HTTPStatus.CONFLICT,
+            )
+
         device, access_token = _provision_device_for_user(
             user,
             device_name=payload.get("device_name") or "Android Companion Phone",
@@ -512,7 +606,16 @@ def update_device_fcm_token():
     """Update the active FCM registration token for the authenticated Android device."""
     device = _authenticate_device()
     if device is None:
-        return jsonify({"status": "error", "message": _("Invalid or revoked device token.")}), HTTPStatus.UNAUTHORIZED
+        return (
+            jsonify(
+                {
+                    "status": "error",
+                    "code": "DEVICE_REVOKED",
+                    "message": _("This phone has been unpaired or replaced by another device."),
+                }
+            ),
+            HTTPStatus.UNAUTHORIZED,
+        )
 
     payload = request.get_json(silent=True) or {}
     fcm_token = (payload.get("fcm_token") or "").strip()
@@ -729,7 +832,16 @@ def get_pending_calls():
     """Return recently initiated unclaimed calls (within last 2 minutes) for the paired clerk device."""
     device = _authenticate_device()
     if device is None:
-        return jsonify({"status": "error", "message": _("Invalid or revoked device token.")}), HTTPStatus.UNAUTHORIZED
+        return (
+            jsonify(
+                {
+                    "status": "error",
+                    "code": "DEVICE_REVOKED",
+                    "message": _("This phone has been unpaired or replaced by another device."),
+                }
+            ),
+            HTTPStatus.UNAUTHORIZED,
+        )
 
     cutoff = now_naive_utc() - timedelta(seconds=120)
     pending_calls = (
@@ -770,7 +882,16 @@ def claim_call(call_id: int):
     """Acknowledge that the Android phone received the call trigger and is dialing."""
     device = _authenticate_device()
     if device is None:
-        return jsonify({"status": "error", "message": _("Invalid or revoked device token.")}), HTTPStatus.UNAUTHORIZED
+        return (
+            jsonify(
+                {
+                    "status": "error",
+                    "code": "DEVICE_REVOKED",
+                    "message": _("This phone has been unpaired or replaced by another device."),
+                }
+            ),
+            HTTPStatus.UNAUTHORIZED,
+        )
 
     call_record = models.ContactHistory.query.filter_by(id=call_id).first()
     if call_record is None:
@@ -851,7 +972,16 @@ def complete_call(call_id: int):
     """Receive call duration, status, timestamps, and optional native audio recording from Android."""
     device = _authenticate_device()
     if device is None:
-        return jsonify({"status": "error", "message": _("Invalid or revoked device token.")}), HTTPStatus.UNAUTHORIZED
+        return (
+            jsonify(
+                {
+                    "status": "error",
+                    "code": "DEVICE_REVOKED",
+                    "message": _("This phone has been unpaired or replaced by another device."),
+                }
+            ),
+            HTTPStatus.UNAUTHORIZED,
+        )
 
     call_record = (
         models.ContactHistory.query.options(
@@ -978,7 +1108,7 @@ def _stream_local_file_with_range(
 
     common_headers = {
         "Accept-Ranges": "bytes",
-        "Cache-Control": "private, max-age=3600",
+        "Cache-Control": "private, no-store",
         "Content-Disposition": f'{disposition_type}; filename="{download_filename}"',
     }
 
@@ -1067,7 +1197,7 @@ def _stream_s3_file_with_range(
     disposition_type = "attachment" if as_download else "inline"
     headers = {
         "Accept-Ranges": "bytes",
-        "Cache-Control": "private, max-age=3600",
+        "Cache-Control": "private, no-store",
         "Content-Disposition": f'{disposition_type}; filename="{download_filename}"',
     }
     if "ContentLength" in s3_obj:

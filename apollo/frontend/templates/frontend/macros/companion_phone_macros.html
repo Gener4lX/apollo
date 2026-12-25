@@ -14,7 +14,7 @@
 
 {% macro render_call_log_section(submission, call_log, perms, current_user) -%}
 {%- set primary_dial_phone = (submission.participant.primary_phone if (submission.participant and submission.participant.primary_phone) else submission.last_phone_number) -%}
-{%- set can_download = (current_user.is_admin() or perms.export_submissions.can() or perms.edit_submission.can()) -%}
+{%- set can_download = current_user.is_admin() -%}
 <div class="companion-calllog-wrapper" id="companionCallLogRoot" data-submission-id="{{ submission.id }}" data-can-download="{{ '1' if can_download else '0' }}">
   <div class="d-flex flex-wrap justify-content-between align-items-center bg-light border rounded px-3 py-2 mb-2">
     <div class="d-flex align-items-center my-1">
@@ -103,14 +103,16 @@
           <td class="align-middle">
             {%- if call.has_audio %}
             <div class="d-flex align-items-center flex-wrap">
-              <audio controls preload="none" class="mr-2" style="height: 34px; max-width: 260px;"
+              <audio controls preload="none"
+                     {%- if not can_download %} controlslist="nodownload" oncontextmenu="return false;"{% endif %}
+                     class="mr-2" style="height: 34px; max-width: 260px;"
                      src="{{ url_for('calls.stream_call_audio', call_id=call.id) }}">
                 {{ _('Your browser does not support HTML5 audio.') }}
               </audio>
               {%- if can_download %}
               <a href="{{ url_for('calls.stream_call_audio', call_id=call.id, download=1) }}"
                  class="btn btn-sm btn-outline-secondary"
-                 title="{{ _('Download Recording') }}">
+                 title="{{ _('Download Recording (Admin Only)') }}">
                 <i class="fa fa-download"></i>
               </a>
               {%- endif %}
@@ -168,6 +170,9 @@
               <button type="button" class="btn btn-sm btn-outline-danger" id="unpairDeviceBtn">
                 {{ _('Unpair') }}
               </button>
+            </div>
+            <div class="small text-warning bg-light border rounded px-2 py-1 mt-2">
+              <i class="fa fa-exclamation-triangle mr-1"></i>{{ _('Only one phone can be active per account. Scanning a QR code on a second phone will prompt to replace this device and sign out the previous phone.') }}
             </div>
           </div>
         </div>
@@ -259,10 +264,11 @@
 
     var mediaHtml = '';
     if (call.has_audio && call.audio_url) {
+      var audioLockAttrs = canDownload ? '' : ' controlslist="nodownload" oncontextmenu="return false;"';
       mediaHtml += '<div class="d-flex align-items-center flex-wrap">' +
-        '<audio controls preload="none" class="mr-2" style="height: 34px; max-width: 260px;" src="' + escapeHtml(call.audio_url) + '"></audio>';
+        '<audio controls preload="none"' + audioLockAttrs + ' class="mr-2" style="height: 34px; max-width: 260px;" src="' + escapeHtml(call.audio_url) + '"></audio>';
       if (canDownload && call.download_url) {
-        mediaHtml += '<a href="' + escapeHtml(call.download_url) + '" class="btn btn-sm btn-outline-secondary" title="Download Recording"><i class="fa fa-download"></i></a>';
+        mediaHtml += '<a href="' + escapeHtml(call.download_url) + '" class="btn btn-sm btn-outline-secondary" title="Download Recording (Admin Only)"><i class="fa fa-download"></i></a>';
       }
       mediaHtml += '</div>';
     }
