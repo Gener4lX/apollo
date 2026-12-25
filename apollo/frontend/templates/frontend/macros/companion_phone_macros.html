@@ -491,9 +491,9 @@
           return;
         }
         if (data.warning) {
-          showCallBanner('warning', data.warning);
+          showCallBanner('warning', data.warning + ' (Queued for active companion app pickup.)');
         } else {
-          showCallBanner('success', 'Dialing ' + phone + ' on your paired phone. Recording will appear automatically once the call ends.');
+          showCallBanner('success', 'Call trigger sent to your paired phone (' + phone + '). Recording will appear automatically once the call ends.');
         }
         refreshSubmissionCalls();
         ensureCallLogPolling();

@@ -726,7 +726,7 @@ def initiate_call():
 @route(bp, "/api/calls/pending", strict_slashes=False, methods=["GET"])
 @csrf.exempt
 def get_pending_calls():
-    """Return recently initiated calls (within last 2 minutes) for the paired clerk device."""
+    """Return recently initiated unclaimed calls (within last 2 minutes) for the paired clerk device."""
     device = _authenticate_device()
     if device is None:
         return jsonify({"status": "error", "message": _("Invalid or revoked device token.")}), HTTPStatus.UNAUTHORIZED
@@ -737,6 +737,10 @@ def get_pending_calls():
             models.ContactHistory.user_id == device.user_id,
             models.ContactHistory.status == "INITIATED",
             models.ContactHistory.created >= cutoff,
+            sa.or_(
+                models.ContactHistory.fcm_message_id.is_(None),
+                ~models.ContactHistory.fcm_message_id.like("%claimed%"),
+            ),
         )
         .order_by(models.ContactHistory.created.desc())
         .limit(5)
@@ -758,6 +762,30 @@ def get_pending_calls():
             ],
         }
     )
+
+
+@route(bp, "/api/calls/<int:call_id>/claim", strict_slashes=False, methods=["POST"])
+@csrf.exempt
+def claim_call(call_id: int):
+    """Acknowledge that the Android phone received the call trigger and is dialing."""
+    device = _authenticate_device()
+    if device is None:
+        return jsonify({"status": "error", "message": _("Invalid or revoked device token.")}), HTTPStatus.UNAUTHORIZED
+
+    call_record = models.ContactHistory.query.filter_by(id=call_id).first()
+    if call_record is None:
+        return jsonify({"status": "error", "message": _("Call record not found.")}), HTTPStatus.NOT_FOUND
+
+    if call_record.user_id != device.user_id and not device.user.is_admin():
+        return jsonify({"status": "error", "message": _("Forbidden.")}), HTTPStatus.FORBIDDEN
+
+    existing_marker = call_record.fcm_message_id or ""
+    if "claimed" not in existing_marker:
+        call_record.fcm_message_id = f"{existing_marker}|claimed:{device.id}".lstrip("|")[:255]
+        call_record.updated = now_naive_utc()
+        db.session.commit()
+
+    return jsonify({"status": "ok", "call_id": str(call_record.id)})
 
 
 def _save_uploaded_call_recording(call_record: models.ContactHistory, file_storage) -> Tuple[str, str, str, int]:
