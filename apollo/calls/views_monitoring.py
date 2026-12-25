@@ -18,6 +18,7 @@ from apollo.calls.monitoring import (
     log_clerk_activity,
     record_phone_telemetry,
     record_web_heartbeat,
+    refresh_pending_nudge_flag_after_ack,
 )
 from apollo.core import csrf, db
 
@@ -101,6 +102,7 @@ def acknowledge_supervisor_nudge(nudge_id: int):
     if nudge.acknowledged_at is None:
         nudge.acknowledged_at = now_naive_utc()
         db.session.commit()
+        refresh_pending_nudge_flag_after_ack(user.id)
         log_clerk_activity(
             user,
             action_type="NUDGE_ACKNOWLEDGED",

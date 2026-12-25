@@ -76,6 +76,11 @@
 
 
 {%- block content %}
+<div id="apolloMonitorPageContext" class="d-none"
+     data-page-kind="submission"
+     data-submission-id="{{ submission.id }}"
+     data-form-id="{{ form.id }}"
+     data-page-label="{{ (form.name ~ ' #' ~ submission.id) }}"></div>
 <div>
 <div id="lhs">
 <form method="POST" enctype="multipart/form-data">

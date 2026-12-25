@@ -3,7 +3,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    import pytz
+except ImportError:  # pragma: no cover
+    pytz = None  # type: ignore
 
 WEB_HEARTBEAT_OFFLINE_SECONDS = 65
 WEB_IDLE_THRESHOLD_SECONDS = 120
@@ -16,6 +22,174 @@ MISSING_AUDIO_MIN_DURATION_SECONDS = 15
 
 VALID_PHONE_CALL_STATES = frozenset({"READY", "RINGING_INCOMING", "DIALING_OUTGOING", "ON_CALL"})
 VALID_NUDGE_SEVERITIES = frozenset({"INFO", "WARNING", "URGENT"})
+VALID_PAGE_KINDS = frozenset({"submission", "submission_list", "qa_list", "dashboard", "other"})
+MAX_TRACKED_TABS_PER_CLERK = 8
+DEFAULT_MONITOR_TIMEZONE = "Africa/Addis_Ababa"
+
+
+def extract_choice_code(val: Any) -> str:
+    """Safely extract the underlying code from a SQLAlchemy-Utils Choice object or raw string."""
+    if val is None:
+        return ""
+    code = getattr(val, "code", None)
+    if code is not None:
+        return str(code)
+    return str(val)
+
+
+def compute_local_day_start_naive_utc(
+    now_utc_naive: datetime,
+    tz_name: Optional[str] = DEFAULT_MONITOR_TIMEZONE,
+) -> Tuple[datetime, str]:
+    """Return ``(day_start_naive_utc, local_yyyy_mm_dd)`` using Addis Ababa (UTC+3) by default."""
+    effective_tz_name = (tz_name or "").strip()
+    if not effective_tz_name or effective_tz_name.upper() == "UTC":
+        effective_tz_name = DEFAULT_MONITOR_TIMEZONE
+
+    utc_aware = now_utc_naive.replace(tzinfo=timezone.utc)
+    if pytz is not None:
+        try:
+            tz_obj = pytz.timezone(effective_tz_name)
+            local_dt = utc_aware.astimezone(tz_obj)
+            local_midnight = tz_obj.localize(datetime(local_dt.year, local_dt.month, local_dt.day, 0, 0, 0))
+            utc_midnight_naive = local_midnight.astimezone(pytz.UTC).replace(tzinfo=None)
+            return utc_midnight_naive, local_dt.strftime("%Y-%m-%d")
+        except Exception:
+            pass
+
+    # Fallback fixed UTC+3 (East Africa Time / Addis Ababa)
+    eat_tz = timezone(timedelta(hours=3))
+    local_dt = utc_aware.astimezone(eat_tz)
+    local_midnight = datetime(local_dt.year, local_dt.month, local_dt.day, 0, 0, 0, tzinfo=eat_tz)
+    utc_midnight_naive = local_midnight.astimezone(timezone.utc).replace(tzinfo=None)
+    return utc_midnight_naive, local_dt.strftime("%Y-%m-%d")
+
+
+def sanitize_tab_descriptor(raw_tab: Dict[str, Any], now_epoch: float) -> Dict[str, Any]:
+    """Normalize a single browser tab state descriptor from the web heartbeat."""
+    tab_id = str(raw_tab.get("tab_id") or "default").strip()[:48] or "default"
+    raw_kind = str(raw_tab.get("page_kind") or "other").strip().lower()
+    page_kind = raw_kind if raw_kind in VALID_PAGE_KINDS else "other"
+
+    page_path = str(raw_tab.get("page_path") or "").strip()[:240]
+    if not page_path.startswith("/"):
+        page_path = "/"
+    page_label = str(raw_tab.get("page_label") or "").strip()[:160]
+    focused = bool(raw_tab.get("focused", False))
+
+    try:
+        idle_sec = max(0, int(raw_tab.get("idle_seconds") or 0))
+    except (TypeError, ValueError):
+        idle_sec = 0
+    last_interaction_ts = max(0.0, float(now_epoch) - idle_sec)
+
+    submission_id: Optional[int] = None
+    if page_kind == "submission":
+        raw_sub = raw_tab.get("submission_id")
+        if raw_sub not in (None, ""):
+            try:
+                val = int(raw_sub)
+                if val > 0:
+                    submission_id = val
+            except (TypeError, ValueError):
+                submission_id = None
+
+    form_id: Optional[int] = None
+    if page_kind in ("submission_list", "qa_list", "submission"):
+        raw_form = raw_tab.get("form_id")
+        if raw_form not in (None, ""):
+            try:
+                fval = int(raw_form)
+                if fval > 0:
+                    form_id = fval
+            except (TypeError, ValueError):
+                form_id = None
+
+    opened_ts: Optional[float] = None
+    raw_opened = raw_tab.get("opened_ts")
+    if raw_opened not in (None, ""):
+        try:
+            oval = float(raw_opened)
+            if oval > 1_000_000_000_000:
+                oval /= 1000.0
+            if 0 < oval <= (now_epoch + 10):
+                opened_ts = oval
+        except (TypeError, ValueError):
+            opened_ts = None
+
+    return {
+        "tab_id": tab_id,
+        "page_kind": page_kind,
+        "page_path": page_path,
+        "page_label": page_label,
+        "submission_id": submission_id,
+        "form_id": form_id,
+        "focused": focused,
+        "last_interaction_ts": last_interaction_ts,
+        "opened_ts": opened_ts or now_epoch,
+        "updated_ts": float(now_epoch),
+    }
+
+
+def merge_clerk_tabs(
+    tabs_map: Dict[str, Dict[str, Any]],
+    now_epoch: float,
+    tab_ttl_seconds: int = WEB_HEARTBEAT_OFFLINE_SECONDS,
+) -> Dict[str, Any]:
+    """Aggregate all live browser tabs for a single clerk: best-tab presence & focused-tab screen."""
+    live_tabs: List[Dict[str, Any]] = []
+    for tid, raw in (tabs_map or {}).items():
+        if not isinstance(raw, dict):
+            continue
+        updated_ts = float(raw.get("updated_ts") or 0.0)
+        if updated_ts <= 0 or (now_epoch - updated_ts) > tab_ttl_seconds:
+            continue
+        last_int = float(raw.get("last_interaction_ts") or updated_ts)
+        tab_idle = max(0, int(now_epoch - last_int))
+        enriched = dict(raw)
+        enriched["tab_id"] = str(raw.get("tab_id") or tid)
+        enriched["idle_seconds"] = tab_idle
+        live_tabs.append(enriched)
+
+    if not live_tabs:
+        return {
+            "web_status": "OFFLINE",
+            "idle_seconds": 0,
+            "tab_count": 0,
+            "primary_tab": None,
+            "other_tabs": [],
+            "open_submission_ids": [],
+            "live_tabs": [],
+        }
+
+    # Sort so focused & most-recently-interacted tab is primary
+    live_tabs.sort(
+        key=lambda t: (
+            0 if t.get("focused") else 1,
+            -float(t.get("last_interaction_ts") or 0.0),
+            -float(t.get("updated_ts") or 0.0),
+        )
+    )
+    capped_tabs = live_tabs[:MAX_TRACKED_TABS_PER_CLERK]
+
+    min_idle = min(int(t["idle_seconds"]) for t in capped_tabs)
+    web_status = "IDLE" if min_idle >= WEB_IDLE_THRESHOLD_SECONDS else "ACTIVE"
+
+    open_sub_ids: List[int] = []
+    for t in capped_tabs:
+        sid = t.get("submission_id")
+        if sid and int(sid) > 0 and int(sid) not in open_sub_ids:
+            open_sub_ids.append(int(sid))
+
+    return {
+        "web_status": web_status,
+        "idle_seconds": min_idle,
+        "tab_count": len(capped_tabs),
+        "primary_tab": capped_tabs[0],
+        "other_tabs": capped_tabs[1:],
+        "open_submission_ids": open_sub_ids,
+        "live_tabs": capped_tabs,
+    }
 
 
 def classify_web_presence(

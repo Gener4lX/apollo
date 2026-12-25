@@ -7,10 +7,10 @@ import json
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import sqlalchemy as sa
-from flask import current_app, url_for
+from flask import current_app, has_app_context, url_for
 from sqlalchemy import case, func
 from sqlalchemy.orm import joinedload
 
@@ -25,16 +25,20 @@ from apollo.calls.models import (
     to_naive_utc,
 )
 from apollo.calls.monitoring_rules import (
+    DEFAULT_MONITOR_TIMEZONE,
+    MAX_TRACKED_TABS_PER_CLERK,
     MISSING_AUDIO_MIN_DURATION_SECONDS,
     RUBBER_STAMP_DWELL_SECONDS,
     SHORT_CALL_ALERT_SECONDS,
     VALID_NUDGE_SEVERITIES,
-    WEB_IDLE_THRESHOLD_SECONDS,
-    classify_web_presence,
+    WEB_HEARTBEAT_OFFLINE_SECONDS,
+    compute_local_day_start_naive_utc,
     evaluate_clerk_anomalies,
     filter_other_submission_viewers,
     format_active_work_duration,
+    merge_clerk_tabs,
     sanitize_phone_telemetry_payload,
+    sanitize_tab_descriptor,
 )
 from apollo.core import db, red
 
@@ -47,6 +51,11 @@ WEB_PRESENCE_TTL = 75
 SUB_VIEWER_TTL = 55
 PHONE_TELEMETRY_TTL = 180
 ACTIVE_SEC_TTL = 48 * 3600
+VALID_SUB_CACHE_TTL = 300
+NUDGE_FLAG_TTL = 15 * 60
+WALLBOARD_SNAPSHOT_CACHE_TTL = 8
+SQL_AGG_CACHE_TTL = 30
+HEARTBEAT_MIN_INTERVAL_SECONDS = 6
 
 
 def _iso_utc(dt: Optional[datetime]) -> Optional[str]:
@@ -61,6 +70,19 @@ def _epoch_utc(dt: Optional[datetime]) -> Optional[float]:
     return naive.replace(tzinfo=timezone.utc).timestamp()
 
 
+def _configured_monitor_tz() -> str:
+    if has_app_context():
+        cfg_tz = (current_app.config.get("TIMEZONE") or "").strip()
+        if cfg_tz and cfg_tz.upper() != "UTC":
+            return cfg_tz
+    return DEFAULT_MONITOR_TIMEZONE
+
+
+def _current_local_day_info(now_dt: Optional[datetime] = None) -> Tuple[datetime, str]:
+    base_now = now_dt or now_naive_utc()
+    return compute_local_day_start_naive_utc(base_now, _configured_monitor_tz())
+
+
 def _decode_redis_val(raw: Any) -> Optional[str]:
     if raw is None:
         return None
@@ -69,23 +91,30 @@ def _decode_redis_val(raw: Any) -> Optional[str]:
     return str(raw)
 
 
-def _redis_set_json(key: str, data: Dict[str, Any], ttl_seconds: int) -> None:
-    encoded = json.dumps(data, separators=(",", ":"))
+def _redis_set_str(key: str, val: str, ttl_seconds: int) -> None:
     try:
-        red.setex(key, ttl_seconds, encoded)
-    except Exception as exc:
-        logger.debug("Redis setex fallback for %s: %s", key, exc)
-        _LOCAL_MEM_FALLBACK[key] = (time.time() + ttl_seconds, encoded)
+        red.setex(key, ttl_seconds, val)
+    except Exception:
+        _LOCAL_MEM_FALLBACK[key] = (time.time() + ttl_seconds, val)
 
 
-def _redis_get_json(key: str) -> Optional[Dict[str, Any]]:
-    raw_text: Optional[str] = None
+def _redis_get_str(key: str) -> Optional[str]:
     try:
-        raw_text = _decode_redis_val(red.get(key))
+        return _decode_redis_val(red.get(key))
     except Exception:
         entry = _LOCAL_MEM_FALLBACK.get(key)
         if entry and entry[0] > time.time():
-            raw_text = entry[1]
+            return entry[1]
+        return None
+
+
+def _redis_set_json(key: str, data: Dict[str, Any], ttl_seconds: int) -> None:
+    encoded = json.dumps(data, separators=(",", ":"))
+    _redis_set_str(key, encoded, ttl_seconds)
+
+
+def _redis_get_json(key: str) -> Optional[Dict[str, Any]]:
+    raw_text = _redis_get_str(key)
     if not raw_text:
         return None
     try:
@@ -95,17 +124,50 @@ def _redis_get_json(key: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _redis_delete(key: str) -> None:
-    _LOCAL_MEM_FALLBACK.pop(key, None)
+def _redis_mget_strings(keys: List[str]) -> List[Optional[str]]:
+    if not keys:
+        return []
     try:
-        red.delete(key)
+        raw_list = red.mget(keys)
+        return [_decode_redis_val(item) for item in raw_list]
     except Exception:
-        pass
+        now = time.time()
+        out: List[Optional[str]] = []
+        for k in keys:
+            entry = _LOCAL_MEM_FALLBACK.get(k)
+            out.append(entry[1] if (entry and entry[0] > now) else None)
+        return out
+
+
+def _redis_delete(*keys: str) -> None:
+    for k in keys:
+        _LOCAL_MEM_FALLBACK.pop(k, None)
+    if keys:
+        try:
+            red.delete(*keys)
+        except Exception:
+            pass
+
+
+def invalidate_wallboard_cache(deployment_id: int) -> None:
+    """Clear short-lived wallboard & SQL aggregate caches so fresh verifications/nudges show immediately."""
+    keys = [
+        f"apollo:mon:wallboard:{deployment_id}:{w}"
+        for w in ("1h", "today", "24h", "all")
+    ] + [
+        f"apollo:mon:sql_agg:{deployment_id}:{w}"
+        for w in ("1h", "today", "24h", "all")
+    ]
+    _redis_delete(*keys)
+
+
+def _active_sec_key(deployment_id: int, day_key: str, user_id: int) -> str:
+    return f"apollo:mon:active_sec:{deployment_id}:{day_key}:{user_id}"
 
 
 def _redis_incr_active_seconds(deployment_id: int, user_id: int, delta_seconds: int) -> int:
-    day_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    key = f"apollo:mon:active_sec:{deployment_id}:{day_key}:{user_id}"
+    _, day_key = _current_local_day_info()
+    key = _active_sec_key(deployment_id, day_key, user_id)
     if delta_seconds > 0:
         try:
             new_val = int(red.incrby(key, delta_seconds))
@@ -121,19 +183,155 @@ def _redis_incr_active_seconds(deployment_id: int, user_id: int, delta_seconds: 
 
 
 def get_daily_active_seconds(deployment_id: int, user_id: int) -> int:
-    day_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    key = f"apollo:mon:active_sec:{deployment_id}:{day_key}:{user_id}"
-    try:
-        raw = _decode_redis_val(red.get(key))
-        return max(0, int(raw)) if raw else 0
-    except Exception:
-        entry = _LOCAL_MEM_FALLBACK.get(key)
-        if entry and entry[0] > time.time():
-            try:
-                return max(0, int(entry[1]))
-            except ValueError:
-                return 0
+    _, day_key = _current_local_day_info()
+    raw = _redis_get_str(_active_sec_key(deployment_id, day_key, user_id))
+    if not raw:
         return 0
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 0
+
+
+def _tabs_hash_key(deployment_id: int, user_id: int) -> str:
+    return f"apollo:mon:tabs:{deployment_id}:{user_id}"
+
+
+def _tabs_meta_key(deployment_id: int, user_id: int) -> str:
+    return f"apollo:mon:tabs_meta:{deployment_id}:{user_id}"
+
+
+def _save_clerk_tabs_map(
+    deployment_id: int,
+    user_id: int,
+    tabs_to_upsert: List[Dict[str, Any]],
+    replace_all: bool,
+    now_epoch: float,
+) -> Dict[str, Dict[str, Any]]:
+    key = _tabs_hash_key(deployment_id, user_id)
+    existing = _load_clerk_tabs_map(deployment_id, user_id)
+
+    merged: Dict[str, Dict[str, Any]] = {} if replace_all else {}
+    if not replace_all:
+        for tid, tdoc in existing.items():
+            if (now_epoch - float(tdoc.get("updated_ts") or 0)) <= WEB_HEARTBEAT_OFFLINE_SECONDS:
+                merged[tid] = tdoc
+
+    for tab in tabs_to_upsert[:MAX_TRACKED_TABS_PER_CLERK]:
+        tid = str(tab["tab_id"])
+        # Preserve original opened_ts if tab stayed on the same submission/path
+        prev_tab = existing.get(tid)
+        if (
+            prev_tab
+            and prev_tab.get("page_kind") == tab.get("page_kind")
+            and prev_tab.get("submission_id") == tab.get("submission_id")
+            and prev_tab.get("page_path") == tab.get("page_path")
+            and prev_tab.get("opened_ts")
+        ):
+            tab["opened_ts"] = prev_tab["opened_ts"]
+        merged[tid] = tab
+
+    try:
+        pipe = red.pipeline()
+        pipe.delete(key)
+        if merged:
+            mapping = {tid: json.dumps(doc, separators=(",", ":")) for tid, doc in merged.items()}
+            pipe.hset(key, mapping=mapping)
+            pipe.expire(key, WEB_PRESENCE_TTL)
+        pipe.execute()
+    except Exception:
+        _LOCAL_MEM_FALLBACK[key] = (time.time() + WEB_PRESENCE_TTL, json.dumps(merged, separators=(",", ":")))
+
+    return merged
+
+
+def _load_clerk_tabs_map(deployment_id: int, user_id: int) -> Dict[str, Dict[str, Any]]:
+    key = _tabs_hash_key(deployment_id, user_id)
+    out: Dict[str, Dict[str, Any]] = {}
+    try:
+        raw_hash = red.hgetall(key) or {}
+        for k_raw, v_raw in raw_hash.items():
+            k = _decode_redis_val(k_raw)
+            v = _decode_redis_val(v_raw)
+            if k and v:
+                parsed = json.loads(v)
+                if isinstance(parsed, dict):
+                    out[k] = parsed
+        return out
+    except Exception:
+        fallback = _redis_get_json(key)
+        return fallback if isinstance(fallback, dict) else {}
+
+
+def _batch_load_all_clerk_tabs(deployment_id: int, user_ids: List[int]) -> Dict[int, Dict[str, Dict[str, Any]]]:
+    if not user_ids:
+        return {}
+    result: Dict[int, Dict[str, Dict[str, Any]]] = {}
+    try:
+        pipe = red.pipeline()
+        for uid in user_ids:
+            pipe.hgetall(_tabs_hash_key(deployment_id, uid))
+        responses = pipe.execute()
+        for uid, raw_hash in zip(user_ids, responses):
+            if not raw_hash:
+                continue
+            tmap: Dict[str, Dict[str, Any]] = {}
+            for k_raw, v_raw in raw_hash.items():
+                k = _decode_redis_val(k_raw)
+                v = _decode_redis_val(v_raw)
+                if k and v:
+                    parsed = json.loads(v)
+                    if isinstance(parsed, dict):
+                        tmap[k] = parsed
+            if tmap:
+                result[uid] = tmap
+        return result
+    except Exception:
+        for uid in user_ids:
+            tmap = _load_clerk_tabs_map(deployment_id, uid)
+            if tmap:
+                result[uid] = tmap
+        return result
+
+
+def _filter_valid_deployment_submission_ids(deployment_id: int, sub_ids: List[int]) -> set[int]:
+    """Validate submission IDs against deployment using a 5-minute Redis existence cache."""
+    unique_ids = sorted({int(s) for s in sub_ids if s and int(s) > 0})
+    if not unique_ids:
+        return set()
+
+    cache_keys = [f"apollo:mon:valid_sub:{deployment_id}:{sid}" for sid in unique_ids]
+    cached_vals = _redis_mget_strings(cache_keys)
+
+    valid: set[int] = set()
+    missing_lookup: List[int] = []
+    for sid, cval in zip(unique_ids, cached_vals):
+        if cval == "1":
+            valid.add(sid)
+        elif cval == "0":
+            continue
+        else:
+            missing_lookup.append(sid)
+
+    if missing_lookup:
+        found_rows = (
+            db.session.query(models.Submission.id)
+            .filter(
+                models.Submission.deployment_id == deployment_id,
+                models.Submission.id.in_(missing_lookup),
+            )
+            .all()
+        )
+        found_set = {int(r[0]) for r in found_rows}
+        for sid in missing_lookup:
+            ckey = f"apollo:mon:valid_sub:{deployment_id}:{sid}"
+            if sid in found_set:
+                valid.add(sid)
+                _redis_set_str(ckey, "1", VALID_SUB_CACHE_TTL)
+            else:
+                _redis_set_str(ckey, "0", 60)
+
+    return valid
 
 
 def _sub_viewers_key(deployment_id: int, submission_id: int) -> str:
@@ -195,6 +393,14 @@ def _get_submission_viewers_map(deployment_id: int, submission_id: int) -> Dict[
         return fallback if isinstance(fallback, dict) else {}
 
 
+def _nudge_flag_key(user_id: int) -> str:
+    return f"apollo:mon:nudge_flag:{user_id}"
+
+
+def set_pending_nudge_flag(user_id: int, has_pending: bool) -> None:
+    _redis_set_str(_nudge_flag_key(user_id), "1" if has_pending else "0", NUDGE_FLAG_TTL)
+
+
 def serialize_nudge(nudge: SupervisorNudge) -> Dict[str, Any]:
     sender_name = ""
     if nudge.sender:
@@ -213,6 +419,11 @@ def serialize_nudge(nudge: SupervisorNudge) -> Dict[str, Any]:
 
 
 def get_pending_nudges_for_user(user_id: int, limit: int = 5) -> List[Dict[str, Any]]:
+    """Fast Redis-guarded lookup: queries PostgreSQL only when the clerk's pending-nudge flag is active."""
+    flag = _redis_get_str(_nudge_flag_key(user_id))
+    if flag == "0":
+        return []
+
     rows = (
         SupervisorNudge.query.options(joinedload(SupervisorNudge.sender))
         .filter(
@@ -223,109 +434,136 @@ def get_pending_nudges_for_user(user_id: int, limit: int = 5) -> List[Dict[str, 
         .limit(limit)
         .all()
     )
+    set_pending_nudge_flag(user_id, len(rows) > 0)
     return [serialize_nudge(r) for r in rows]
 
 
+def refresh_pending_nudge_flag_after_ack(user_id: int) -> None:
+    remaining = (
+        db.session.query(func.count(SupervisorNudge.id))
+        .filter(
+            SupervisorNudge.recipient_id == user_id,
+            SupervisorNudge.acknowledged_at.is_(None),
+        )
+        .scalar()
+        or 0
+    )
+    set_pending_nudge_flag(user_id, int(remaining) > 0)
+
+
 def record_web_heartbeat(user: models.User, payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Store clerk browser presence in Redis, update active-time & collision locks, and return live notices."""
+    """Store multi-tab clerk presence in Redis (zero SQL on steady-state heartbeats) and return collisions + nudges."""
     now_epoch = time.time()
     dep_id = user.deployment_id
-    web_key = f"apollo:mon:web:{dep_id}:{user.id}"
+    meta_key = _tabs_meta_key(dep_id, user.id)
+    prev_meta = _redis_get_json(meta_key) or {}
+    prev_hb = float(prev_meta.get("last_heartbeat_ts") or 0.0)
+    prev_open_subs = {int(s) for s in (prev_meta.get("open_submission_ids") or []) if s}
 
-    prev = _redis_get_json(web_key)
-    prev_hb = float(prev.get("last_heartbeat_ts") or 0) if prev else 0.0
-    prev_sub_id = prev.get("submission_id") if prev else None
+    # Per-user rate limit guard (prevents burst spam from starving workers)
+    is_rate_limited = prev_hb > 0 and (now_epoch - prev_hb) < HEARTBEAT_MIN_INTERVAL_SECONDS
 
-    try:
-        client_idle_sec = max(0, int(payload.get("idle_seconds") or 0))
-    except (TypeError, ValueError):
-        client_idle_sec = 0
+    raw_tabs = payload.get("tabs")
+    has_leader = bool(payload.get("leader_tab_id"))
+    if isinstance(raw_tabs, list) and len(raw_tabs) > 0:
+        sanitized_tabs = [
+            sanitize_tab_descriptor(t, now_epoch)
+            for t in raw_tabs[:MAX_TRACKED_TABS_PER_CLERK]
+            if isinstance(t, dict)
+        ]
+    else:
+        sanitized_tabs = [sanitize_tab_descriptor(payload, now_epoch)]
 
-    last_interaction_ts = now_epoch - client_idle_sec
-    status, idle_seconds = classify_web_presence(now_epoch, now_epoch, last_interaction_ts)
+    if not sanitized_tabs:
+        sanitized_tabs = [sanitize_tab_descriptor({}, now_epoch)]
 
-    # Credit active seconds since previous heartbeat when clerk is actively interacting
-    if status == "ACTIVE":
-        if prev_hb > 0 and (now_epoch - prev_hb) <= 45:
-            delta = max(1, min(30, int(now_epoch - prev_hb)))
+    # Validate candidate submission_ids against this deployment (cached 5m in Redis)
+    candidate_sub_ids = [int(t["submission_id"]) for t in sanitized_tabs if t.get("submission_id")]
+    valid_sub_ids = _filter_valid_deployment_submission_ids(dep_id, candidate_sub_ids)
+    for t in sanitized_tabs:
+        if t.get("submission_id") and int(t["submission_id"]) not in valid_sub_ids:
+            t["submission_id"] = None
+            if t.get("page_kind") == "submission":
+                t["page_kind"] = "other"
+
+    tabs_map = _save_clerk_tabs_map(
+        deployment_id=dep_id,
+        user_id=user.id,
+        tabs_to_upsert=sanitized_tabs,
+        replace_all=has_leader,
+        now_epoch=now_epoch,
+    )
+    merged = merge_clerk_tabs(tabs_map, now_epoch, WEB_HEARTBEAT_OFFLINE_SECONDS)
+    status = merged["web_status"]
+
+    # Credit active work time once per interval (not multiplied by tab count!)
+    if status == "ACTIVE" and not is_rate_limited:
+        if prev_hb > 0 and (now_epoch - prev_hb) <= 70:
+            delta = max(1, min(35, int(now_epoch - prev_hb)))
         else:
             delta = 10
         _redis_incr_active_seconds(dep_id, user.id, delta)
 
-    page_path = str(payload.get("page_path") or "").strip()[:240]
-    page_label = str(payload.get("page_label") or "").strip()[:160]
+    current_open_subs = set(merged["open_submission_ids"])
+    closed_subs = prev_open_subs - current_open_subs
+    for old_sid in closed_subs:
+        _remove_submission_viewer(dep_id, old_sid, user.id)
 
-    submission_id: Optional[int] = None
-    raw_sub = payload.get("submission_id")
-    if raw_sub not in (None, ""):
-        try:
-            parsed_sub = int(raw_sub)
-            if parsed_sub > 0:
-                submission_id = parsed_sub
-        except (TypeError, ValueError):
-            submission_id = None
+    _redis_set_json(
+        meta_key,
+        {
+            "last_heartbeat_ts": now_epoch if not is_rate_limited else prev_hb,
+            "open_submission_ids": sorted(current_open_subs),
+        },
+        WEB_PRESENCE_TTL,
+    )
 
-    submission_opened_ts: Optional[float] = None
-    if submission_id is not None:
-        if prev and prev.get("submission_id") == submission_id and prev.get("submission_opened_ts"):
-            submission_opened_ts = float(prev["submission_opened_ts"])
-        else:
-            submission_opened_ts = now_epoch
+    phone_doc = _redis_get_json(f"apollo:mon:phone:{dep_id}:{user.id}")
+    phone_calling = bool(
+        phone_doc and phone_doc.get("phone_call_state") in ("ON_CALL", "DIALING_OUTGOING", "RINGING_INCOMING")
+    )
+    calling_sub_id = int(phone_doc["active_call_submission_id"]) if (phone_doc and phone_doc.get("active_call_submission_id")) else None
 
-    if prev_sub_id and prev_sub_id != submission_id:
-        _remove_submission_viewer(dep_id, int(prev_sub_id), user.id)
+    collisions_by_submission: Dict[str, List[Dict[str, Any]]] = {}
+    clerk_label = user.display_name or user.email
+    for sid in sorted(current_open_subs):
+        v_state = "calling" if (phone_calling and (calling_sub_id is None or calling_sub_id == sid)) else "viewing"
+        _put_submission_viewer(dep_id, sid, user.id, clerk_label, v_state, now_epoch)
+        raw_viewers = _get_submission_viewers_map(dep_id, sid)
+        others = filter_other_submission_viewers(raw_viewers, user.id, now_epoch, SUB_VIEWER_TTL)
+        if others:
+            collisions_by_submission[str(sid)] = others
 
-    web_doc = {
-        "user_id": user.id,
-        "last_heartbeat_ts": now_epoch,
-        "last_interaction_ts": last_interaction_ts,
-        "status": status,
-        "idle_seconds": idle_seconds,
-        "page_path": page_path,
-        "page_label": page_label,
-        "submission_id": submission_id,
-        "submission_opened_ts": submission_opened_ts,
-    }
-    _redis_set_json(web_key, web_doc, WEB_PRESENCE_TTL)
-
-    other_viewers: List[Dict[str, Any]] = []
-    if submission_id is not None:
-        # Check if this clerk currently has an active phone call on this submission
-        phone_doc = _redis_get_json(f"apollo:mon:phone:{dep_id}:{user.id}")
-        viewer_state = "viewing"
-        if phone_doc and phone_doc.get("phone_call_state") in ("ON_CALL", "DIALING_OUTGOING", "RINGING_INCOMING"):
-            viewer_state = "calling"
-
-        _put_submission_viewer(
-            dep_id,
-            submission_id,
-            user.id,
-            user.display_name or user.email,
-            viewer_state,
-            now_epoch,
-        )
-        raw_viewers = _get_submission_viewers_map(dep_id, submission_id)
-        other_viewers = filter_other_submission_viewers(raw_viewers, user.id, now_epoch, SUB_VIEWER_TTL)
+    primary_tab = merged["primary_tab"]
+    primary_sub_id = primary_tab.get("submission_id") if primary_tab else None
+    primary_others = collisions_by_submission.get(str(primary_sub_id), []) if primary_sub_id else []
 
     pending_nudges = get_pending_nudges_for_user(user.id)
     return {
         "presence_status": status,
-        "other_viewers": other_viewers,
+        "tab_count": merged["tab_count"],
+        "other_viewers": primary_others,
+        "collisions_by_submission": collisions_by_submission,
         "pending_nudges": pending_nudges,
     }
 
 
 def clear_user_live_presence(user: models.User) -> None:
-    """Immediately mark clerk offline in Redis and release any open submission collision entry."""
+    """Immediately mark clerk offline in Redis and release all open submission collision locks."""
     if not user or getattr(user, "id", None) is None:
         return
     dep_id = user.deployment_id
-    web_key = f"apollo:mon:web:{dep_id}:{user.id}"
-    prev = _redis_get_json(web_key)
-    if prev and prev.get("submission_id"):
-        _remove_submission_viewer(dep_id, int(prev["submission_id"]), user.id)
-    _redis_delete(web_key)
-    _redis_delete(f"apollo:mon:phone:{dep_id}:{user.id}")
+    meta = _redis_get_json(_tabs_meta_key(dep_id, user.id))
+    for sid in (meta.get("open_submission_ids") or []) if meta else []:
+        if sid:
+            _remove_submission_viewer(dep_id, int(sid), user.id)
+    _redis_delete(
+        _tabs_hash_key(dep_id, user.id),
+        _tabs_meta_key(dep_id, user.id),
+        f"apollo:mon:web:{dep_id}:{user.id}",
+        f"apollo:mon:phone:{dep_id}:{user.id}",
+    )
+    invalidate_wallboard_cache(dep_id)
 
 
 def record_phone_telemetry(device: ClerkDevice, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -335,12 +573,17 @@ def record_phone_telemetry(device: ClerkDevice, payload: Dict[str, Any]) -> Dict
     user = device.user
     dep_id = device.deployment_id
 
+    active_sub_id = sanitized.get("active_call_submission_id")
+    if active_sub_id:
+        valid = _filter_valid_deployment_submission_ids(dep_id, [int(active_sub_id)])
+        if int(active_sub_id) not in valid:
+            sanitized["active_call_submission_id"] = None
+            active_sub_id = None
+
     phone_key = f"apollo:mon:phone:{dep_id}:{device.user_id}"
     prev = _redis_get_json(phone_key)
     _redis_set_json(phone_key, sanitized, PHONE_TELEMETRY_TTL)
 
-    # Reflect active phone calls on the submission collision tracker immediately
-    active_sub_id = sanitized.get("active_call_submission_id")
     if active_sub_id and user and sanitized["phone_call_state"] in ("ON_CALL", "DIALING_OUTGOING"):
         _put_submission_viewer(
             dep_id,
@@ -351,7 +594,6 @@ def record_phone_telemetry(device: ClerkDevice, payload: Dict[str, Any]) -> Dict
             now_epoch,
         )
 
-    # Throttle DB JSONB writes unless call state / setup flags changed or >45s elapsed
     prev_state = prev.get("phone_call_state") if prev else None
     prev_perm = prev.get("permissions_ok") if prev else None
     prev_folder = prev.get("recordings_folder_ok") if prev else None
@@ -380,7 +622,7 @@ def log_clerk_activity(
     details: Optional[Dict[str, Any]] = None,
     commit: bool = True,
 ) -> Optional[ClerkActivityLog]:
-    """Safely write a durable ClerkActivityLog row without interrupting caller workflows."""
+    """Safely write a durable ClerkActivityLog row and bust wallboard caches immediately."""
     if user is None or getattr(user, "id", None) is None or getattr(user, "deployment_id", None) is None:
         return None
     try:
@@ -406,9 +648,10 @@ def log_clerk_activity(
         db.session.add(entry)
         if commit:
             db.session.commit()
+        invalidate_wallboard_cache(user.deployment_id)
         return entry
-    except Exception as exc:
-        logger.warning("Could not write ClerkActivityLog (%s): %s", action_type, exc)
+    except Exception:
+        logger.exception("Failed to write ClerkActivityLog (%s) for user_id=%s", action_type, getattr(user, "id", None))
         if commit:
             db.session.rollback()
         return None
@@ -437,109 +680,44 @@ def _resolve_window_cutoff(window_code: str) -> Optional[datetime]:
         return now - timedelta(hours=24)
     if code == "all":
         return None
-    # Default: "today" (UTC day start)
-    return datetime(now.year, now.month, now.day, 0, 0, 0)
+    # "today" uses Addis Ababa (or deployment configured non-UTC) local midnight converted to naive UTC
+    day_start_utc, _ = _current_local_day_info(now)
+    return day_start_utc
 
 
-def build_clerk_monitor_snapshot(
-    deployment_id: int,
-    window: str = "today",
-    alert_filter: str = "",
-    presence_filter: str = "",
-    search_q: str = "",
-) -> Dict[str, Any]:
-    """Assemble the complete real-time Admin Operations Wallboard dataset."""
+def _load_or_compute_sql_aggregates(deployment_id: int, window_code: str) -> Dict[str, Any]:
+    """Cache heavy SQL aggregations across ClerkActivityLog & ContactHistory for 30s (busted immediately on new activity)."""
+    cache_key = f"apollo:mon:sql_agg:{deployment_id}:{window_code}"
+    cached = _redis_get_json(cache_key)
+    if cached is not None:
+        return cached
+
     now_dt = now_naive_utc()
-    now_epoch = time.time()
-    cutoff_dt = _resolve_window_cutoff(window)
+    cutoff_dt = _resolve_window_cutoff(window_code)
     cutoff_15m = now_dt - timedelta(minutes=15)
 
-    users = (
-        models.User.query.options(joinedload(models.User.roles))
-        .filter_by(deployment_id=deployment_id, active=True)
-        .order_by(models.User.email.asc())
-        .all()
+    # Distinct checklist count per clerk (counts once on first verified field, per user requirement)
+    verified_distinct_target = case(
+        (
+            ClerkActivityLog.action_type == "SUBMISSION_VERIFIED",
+            func.coalesce(ClerkActivityLog.submission_id, -ClerkActivityLog.id),
+        ),
+        else_=None,
     )
-    user_ids = [u.id for u in users]
-
-    # Active paired devices map (1 active phone per clerk)
-    active_devices = (
-        ClerkDevice.query.filter(
-            ClerkDevice.deployment_id == deployment_id,
-            ClerkDevice.is_active.is_(True),
-        )
-        .order_by(ClerkDevice.paired_at.desc())
-        .all()
+    touched_distinct_target = case(
+        (
+            ClerkActivityLog.action_type.in_(
+                ["SUBMISSION_EDITED", "SUBMISSION_VERIFIED", "SUBMISSION_QUARANTINED", "MASTER_EDITED"]
+            ),
+            func.coalesce(ClerkActivityLog.submission_id, -ClerkActivityLog.id),
+        ),
+        else_=None,
     )
-    device_by_user: Dict[int, ClerkDevice] = {}
-    for dev in active_devices:
-        if dev.user_id not in device_by_user:
-            device_by_user[dev.user_id] = dev
 
-    # Gather live Redis web presence & active submission IDs
-    web_by_user: Dict[int, Dict[str, Any]] = {}
-    phone_live_by_user: Dict[int, Dict[str, Any]] = {}
-    referenced_sub_ids: set[int] = set()
-
-    for uid in user_ids:
-        wdoc = _redis_get_json(f"apollo:mon:web:{deployment_id}:{uid}")
-        if wdoc:
-            web_by_user[uid] = wdoc
-            if wdoc.get("submission_id"):
-                referenced_sub_ids.add(int(wdoc["submission_id"]))
-        pdoc = _redis_get_json(f"apollo:mon:phone:{deployment_id}:{uid}")
-        if pdoc:
-            phone_live_by_user[uid] = pdoc
-            if pdoc.get("active_call_submission_id"):
-                referenced_sub_ids.add(int(pdoc["active_call_submission_id"]))
-
-    # Batch-resolve referenced active submissions (zero N+1 queries)
-    sub_summary_map: Dict[int, Dict[str, Any]] = {}
-    if referenced_sub_ids:
-        subs = (
-            models.Submission.query.options(
-                joinedload(models.Submission.participant),
-                joinedload(models.Submission.location),
-                joinedload(models.Submission.form),
-            )
-            .filter(
-                models.Submission.deployment_id == deployment_id,
-                models.Submission.id.in_(referenced_sub_ids),
-            )
-            .all()
-        )
-        for s in subs:
-            obs_label = ""
-            if s.participant:
-                obs_label = f"{s.participant.participant_id} ({s.participant.name or 'Observer'})"
-            loc_name = s.location.name if s.location else ""
-            form_name = s.form.name if s.form else "Submission"
-            sub_summary_map[s.id] = {
-                "id": s.id,
-                "url": url_for("submissions.submission_edit", submission_id=s.id),
-                "form_name": form_name,
-                "observer_label": obs_label,
-                "location_name": loc_name,
-                "short_label": f"#{s.id} · {obs_label or form_name}",
-            }
-
-    # Aggregate ClerkActivityLog metrics in window
     act_query = db.session.query(
         ClerkActivityLog.user_id.label("user_id"),
-        func.sum(
-            case((ClerkActivityLog.action_type == "SUBMISSION_VERIFIED", 1), else_=0)
-        ).label("verified_count"),
-        func.sum(
-            case(
-                (
-                    ClerkActivityLog.action_type.in_(
-                        ["SUBMISSION_EDITED", "SUBMISSION_VERIFIED", "SUBMISSION_QUARANTINED", "MASTER_EDITED"]
-                    ),
-                    1,
-                ),
-                else_=0,
-            )
-        ).label("submissions_touched"),
+        func.count(func.distinct(verified_distinct_target)).label("verified_count"),
+        func.count(func.distinct(touched_distinct_target)).label("submissions_touched"),
         func.sum(
             case((ClerkActivityLog.action_type == "SUBMISSION_QUARANTINED", 1), else_=0)
         ).label("quarantined_count"),
@@ -566,24 +744,20 @@ def build_clerk_monitor_snapshot(
     if cutoff_dt is not None:
         act_query = act_query.filter(ClerkActivityLog.created >= cutoff_dt)
 
-    act_stats_by_user: Dict[int, Dict[str, Any]] = {}
+    act_stats_by_user: Dict[str, Dict[str, Any]] = {}
     for row in act_query.group_by(ClerkActivityLog.user_id).all():
-        act_stats_by_user[row.user_id] = {
+        act_stats_by_user[str(row.user_id)] = {
             "verified_count": int(row.verified_count or 0),
             "submissions_touched": int(row.submissions_touched or 0),
             "quarantined_count": int(row.quarantined_count or 0),
             "comments_count": int(row.comments_count or 0),
             "fast_verifications": int(row.fast_verifications or 0),
             "avg_dwell_seconds": int(round(float(row.avg_dwell))) if row.avg_dwell is not None else None,
-            "last_activity_at": row.last_activity_at,
+            "last_activity_iso": _iso_utc(row.last_activity_at),
         }
 
-    # Recent 15-minute edits count for WORKING_UNPAIRED detection
     recent_edits_rows = (
-        db.session.query(
-            ClerkActivityLog.user_id,
-            func.count(ClerkActivityLog.id),
-        )
+        db.session.query(ClerkActivityLog.user_id, func.count(ClerkActivityLog.id))
         .filter(
             ClerkActivityLog.deployment_id == deployment_id,
             ClerkActivityLog.created >= cutoff_15m,
@@ -594,9 +768,8 @@ def build_clerk_monitor_snapshot(
         .group_by(ClerkActivityLog.user_id)
         .all()
     )
-    recent_edits_15m_map = {uid: int(cnt or 0) for uid, cnt in recent_edits_rows}
+    recent_edits_15m_map = {str(uid): int(cnt or 0) for uid, cnt in recent_edits_rows}
 
-    # Aggregate ContactHistory call metrics in window
     effective_call_ts = func.coalesce(models.ContactHistory.started_at, models.ContactHistory.created)
     has_audio_cond = sa.and_(
         models.ContactHistory.audio_file_path.isnot(None),
@@ -606,9 +779,7 @@ def build_clerk_monitor_snapshot(
         db.session.query(
             models.ContactHistory.user_id.label("user_id"),
             func.count(models.ContactHistory.id).label("total_calls"),
-            func.sum(
-                case((models.ContactHistory.call_direction != "INCOMING", 1), else_=0)
-            ).label("outgoing_calls"),
+            func.sum(case((models.ContactHistory.call_direction != "INCOMING", 1), else_=0)).label("outgoing_calls"),
             func.sum(
                 case(
                     (
@@ -633,9 +804,7 @@ def build_clerk_monitor_snapshot(
                     else_=0,
                 )
             ).label("missed_incoming"),
-            func.sum(
-                case((models.ContactHistory.status == "COMPLETED", 1), else_=0)
-            ).label("completed_calls"),
+            func.sum(case((models.ContactHistory.status == "COMPLETED", 1), else_=0)).label("completed_calls"),
             func.sum(case((has_audio_cond, 1), else_=0)).label("recorded_calls"),
             func.sum(
                 case(
@@ -676,12 +845,12 @@ def build_clerk_monitor_snapshot(
     if cutoff_dt is not None:
         call_query = call_query.filter(effective_call_ts >= cutoff_dt)
 
-    call_stats_by_user: Dict[int, Dict[str, Any]] = {}
+    call_stats_by_user: Dict[str, Dict[str, Any]] = {}
     for row in call_query.group_by(models.ContactHistory.user_id).all():
         completed = int(row.completed_calls or 0)
         talk_sec = int(row.talk_seconds or 0)
         recorded = int(row.recorded_calls or 0)
-        call_stats_by_user[row.user_id] = {
+        call_stats_by_user[str(row.user_id)] = {
             "total_calls": int(row.total_calls or 0),
             "outgoing_calls": int(row.outgoing_calls or 0),
             "incoming_answered": int(row.incoming_answered or 0),
@@ -694,10 +863,9 @@ def build_clerk_monitor_snapshot(
             "formatted_talk_time": format_duration(talk_sec) if talk_sec > 0 else "00m 00s",
             "avg_call_seconds": (talk_sec // completed) if completed > 0 else 0,
             "recording_rate_pct": int(round((recorded * 100.0) / completed)) if completed > 0 else 100,
-            "last_call_at": row.last_call_at,
+            "last_call_iso": _iso_utc(row.last_call_at),
         }
 
-    # Recent calls per user (last 6 calls today/24h) for consecutive missed-call & last-3-audio streaks
     streak_cutoff = now_dt - timedelta(hours=24)
     recent_calls = (
         db.session.query(
@@ -716,33 +884,245 @@ def build_clerk_monitor_snapshot(
         .limit(400)
         .all()
     )
-    incoming_statuses_by_user: Dict[int, List[str]] = {}
-    completed_audio_by_user: Dict[int, List[bool]] = {}
+    incoming_statuses_by_user: Dict[str, List[str]] = {}
+    completed_audio_by_user: Dict[str, List[bool]] = {}
     for rc in recent_calls:
-        uid = rc.user_id
-        if uid is None:
+        if rc.user_id is None:
             continue
+        ukey = str(rc.user_id)
         if rc.call_direction == "INCOMING":
-            lst = incoming_statuses_by_user.setdefault(uid, [])
+            lst = incoming_statuses_by_user.setdefault(ukey, [])
             if len(lst) < 5:
                 lst.append(rc.status or "")
         if rc.status == "COMPLETED":
-            alst = completed_audio_by_user.setdefault(uid, [])
+            alst = completed_audio_by_user.setdefault(ukey, [])
             if len(alst) < 3:
                 alst.append(bool(rc.audio_file_path))
 
-    # Pending nudges count per clerk
-    pending_nudge_counts = dict(
-        db.session.query(SupervisorNudge.recipient_id, func.count(SupervisorNudge.id))
-        .filter(
-            SupervisorNudge.deployment_id == deployment_id,
-            SupervisorNudge.acknowledged_at.is_(None),
+    pending_nudge_counts = {
+        str(uid): int(cnt or 0)
+        for uid, cnt in (
+            db.session.query(SupervisorNudge.recipient_id, func.count(SupervisorNudge.id))
+            .filter(
+                SupervisorNudge.deployment_id == deployment_id,
+                SupervisorNudge.acknowledged_at.is_(None),
+            )
+            .group_by(SupervisorNudge.recipient_id)
+            .all()
         )
-        .group_by(SupervisorNudge.recipient_id)
+    }
+
+    agg = {
+        "act_stats_by_user": act_stats_by_user,
+        "recent_edits_15m_map": recent_edits_15m_map,
+        "call_stats_by_user": call_stats_by_user,
+        "incoming_statuses_by_user": incoming_statuses_by_user,
+        "completed_audio_by_user": completed_audio_by_user,
+        "pending_nudge_counts": pending_nudge_counts,
+    }
+    _redis_set_json(cache_key, agg, SQL_AGG_CACHE_TTL)
+    return agg
+
+
+def _parse_iso_naive(iso_str: Optional[str]) -> Optional[datetime]:
+    if not iso_str:
+        return None
+    try:
+        return datetime.fromisoformat(iso_str.rstrip("Z"))
+    except ValueError:
+        return None
+
+
+def _resolve_tab_screen_info(
+    tab: Dict[str, Any],
+    sub_summary_map: Dict[int, Dict[str, Any]],
+    form_summary_map: Dict[int, str],
+    now_epoch: float,
+) -> Dict[str, Any]:
+    """Build a guaranteed-valid link or plain-text screen descriptor for a single tab."""
+    kind = tab.get("page_kind") or "other"
+    sid = tab.get("submission_id")
+    fid = tab.get("form_id")
+    opened_ts = float(tab.get("opened_ts") or now_epoch)
+    dwell_sec = max(0, int(now_epoch - opened_ts))
+
+    if kind == "submission" and sid and int(sid) in sub_summary_map:
+        sub = sub_summary_map[int(sid)]
+        return {
+            "kind": "submission",
+            "submission_id": sub["id"],
+            "url": sub["url"],
+            "label": sub["short_label"],
+            "sub_label": sub["location_name"],
+            "dwell_formatted": format_duration(dwell_sec),
+        }
+
+    if kind == "submission_list" and fid and int(fid) in form_summary_map:
+        fname = form_summary_map[int(fid)]
+        return {
+            "kind": "submission_list",
+            "submission_id": None,
+            "url": url_for("submissions.submission_list", form_id=int(fid)),
+            "label": f"List: {fname}",
+            "sub_label": "",
+            "dwell_formatted": "",
+        }
+
+    if kind == "qa_list" and fid and int(fid) in form_summary_map:
+        fname = form_summary_map[int(fid)]
+        return {
+            "kind": "qa_list",
+            "submission_id": None,
+            "url": url_for("submissions.quality_assurance_list", form_id=int(fid)),
+            "label": f"QA: {fname}",
+            "sub_label": "",
+            "dwell_formatted": "",
+        }
+
+    if kind == "dashboard":
+        return {
+            "kind": "dashboard",
+            "submission_id": None,
+            "url": url_for("dashboard.index"),
+            "label": "Dashboard",
+            "sub_label": "",
+            "dwell_formatted": "",
+        }
+
+    # Safe plain-text fallback (never renders a broken <a> link!)
+    raw_lbl = (tab.get("page_label") or "").split(" · ")[0].strip()
+    fallback_text = raw_lbl or (tab.get("page_path") or "Browsing Apollo")
+    return {
+        "kind": "other",
+        "submission_id": None,
+        "url": None,
+        "label": fallback_text[:80],
+        "sub_label": "",
+        "dwell_formatted": "",
+    }
+
+
+def _load_or_build_base_snapshot(deployment_id: int, window_code: str) -> Dict[str, Any]:
+    """Build or serve the 8-second cached deployment snapshot shared across all open Admin tabs."""
+    cache_key = f"apollo:mon:wallboard:{deployment_id}:{window_code}"
+    cached = _redis_get_json(cache_key)
+    if cached is not None:
+        return cached
+
+    now_dt = now_naive_utc()
+    now_epoch = time.time()
+    _, local_day_key = _current_local_day_info(now_dt)
+
+    users = (
+        models.User.query.options(joinedload(models.User.roles))
+        .filter_by(deployment_id=deployment_id, active=True)
+        .order_by(models.User.email.asc())
         .all()
     )
+    user_ids = [u.id for u in users]
 
-    clerk_rows: List[Dict[str, Any]] = []
+    active_devices = (
+        ClerkDevice.query.filter(
+            ClerkDevice.deployment_id == deployment_id,
+            ClerkDevice.is_active.is_(True),
+        )
+        .order_by(ClerkDevice.paired_at.desc())
+        .all()
+    )
+    device_by_user: Dict[int, ClerkDevice] = {}
+    for dev in active_devices:
+        if dev.user_id not in device_by_user:
+            device_by_user[dev.user_id] = dev
+
+    # Batched Redis reads (pipeline for tab hashes + MGET for phone telemetry & daily active seconds)
+    all_tabs_by_user = _batch_load_all_clerk_tabs(deployment_id, user_ids)
+    phone_keys = [f"apollo:mon:phone:{deployment_id}:{uid}" for uid in user_ids]
+    active_sec_keys = [_active_sec_key(deployment_id, local_day_key, uid) for uid in user_ids]
+
+    raw_phones = _redis_mget_strings(phone_keys)
+    raw_active_secs = _redis_mget_strings(active_sec_keys)
+
+    phone_live_by_user: Dict[int, Dict[str, Any]] = {}
+    active_sec_by_user: Dict[int, int] = {}
+    referenced_sub_ids: set[int] = set()
+    referenced_form_ids: set[int] = set()
+    merged_tabs_by_user: Dict[int, Dict[str, Any]] = {}
+
+    for uid, p_str, a_str in zip(user_ids, raw_phones, raw_active_secs):
+        if p_str:
+            try:
+                pdoc = json.loads(p_str)
+                if isinstance(pdoc, dict):
+                    phone_live_by_user[uid] = pdoc
+                    if pdoc.get("active_call_submission_id"):
+                        referenced_sub_ids.add(int(pdoc["active_call_submission_id"]))
+            except Exception:
+                pass
+        if a_str:
+            try:
+                active_sec_by_user[uid] = max(0, int(a_str))
+            except ValueError:
+                active_sec_by_user[uid] = 0
+
+        merged_tabs = merge_clerk_tabs(all_tabs_by_user.get(uid, {}), now_epoch, WEB_HEARTBEAT_OFFLINE_SECONDS)
+        merged_tabs_by_user[uid] = merged_tabs
+        for t in merged_tabs["live_tabs"]:
+            if t.get("submission_id"):
+                referenced_sub_ids.add(int(t["submission_id"]))
+            if t.get("form_id"):
+                referenced_form_ids.add(int(t["form_id"]))
+
+    # Batch-resolve valid Submissions & Forms in this deployment
+    sub_summary_map: Dict[int, Dict[str, Any]] = {}
+    if referenced_sub_ids:
+        subs = (
+            models.Submission.query.options(
+                joinedload(models.Submission.participant),
+                joinedload(models.Submission.location),
+                joinedload(models.Submission.form),
+            )
+            .filter(
+                models.Submission.deployment_id == deployment_id,
+                models.Submission.id.in_(referenced_sub_ids),
+            )
+            .all()
+        )
+        for s in subs:
+            obs_label = ""
+            if s.participant:
+                obs_label = f"{s.participant.participant_id} ({s.participant.name or 'Observer'})"
+            loc_name = s.location.name if s.location else ""
+            form_name = s.form.name if s.form else "Submission"
+            sub_summary_map[s.id] = {
+                "id": s.id,
+                "url": url_for("submissions.submission_edit", submission_id=s.id),
+                "form_name": form_name,
+                "observer_label": obs_label,
+                "location_name": loc_name,
+                "short_label": f"#{s.id} · {obs_label or form_name}",
+            }
+
+    form_summary_map: Dict[int, str] = {}
+    if referenced_form_ids:
+        forms_rows = (
+            db.session.query(models.Form.id, models.Form.name)
+            .filter(
+                models.Form.deployment_id == deployment_id,
+                models.Form.id.in_(referenced_form_ids),
+            )
+            .all()
+        )
+        form_summary_map = {int(fid): (fname or f"Form #{fid}") for fid, fname in forms_rows}
+
+    sql_agg = _load_or_compute_sql_aggregates(deployment_id, window_code)
+    act_stats_by_user = sql_agg["act_stats_by_user"]
+    recent_edits_15m_map = sql_agg["recent_edits_15m_map"]
+    call_stats_by_user = sql_agg["call_stats_by_user"]
+    incoming_statuses_by_user = sql_agg["incoming_statuses_by_user"]
+    completed_audio_by_user = sql_agg["completed_audio_by_user"]
+    pending_nudge_counts = sql_agg["pending_nudge_counts"]
+
+    all_clerks: List[Dict[str, Any]] = []
     alert_counts: Dict[str, int] = {
         "HIGH_MISSED_CALLS": 0,
         "MISSING_CALL_AUDIO": 0,
@@ -762,22 +1142,28 @@ def build_clerk_monitor_snapshot(
     kpi_missed_total = 0
     kpi_alerts_clerks = 0
 
-    clean_search = (search_q or "").strip().lower()
-    clean_alert_filter = (alert_filter or "").strip().upper()
-    clean_presence_filter = (presence_filter or "").strip().upper()
-
     for u in users:
-        wdoc = web_by_user.get(u.id)
-        web_status, idle_seconds = classify_web_presence(
-            now_epoch,
-            wdoc.get("last_heartbeat_ts") if wdoc else None,
-            wdoc.get("last_interaction_ts") if wdoc else None,
-        )
+        ukey = str(u.id)
+        merged_tabs = merged_tabs_by_user[u.id]
+        web_status = merged_tabs["web_status"]
+        idle_seconds = int(merged_tabs["idle_seconds"])
+        tab_count = int(merged_tabs["tab_count"])
+
+        primary_screen = None
+        other_tabs_screens: List[Dict[str, Any]] = []
+        if web_status != "OFFLINE" and merged_tabs["primary_tab"]:
+            primary_screen = _resolve_tab_screen_info(
+                merged_tabs["primary_tab"], sub_summary_map, form_summary_map, now_epoch
+            )
+            for ot in merged_tabs["other_tabs"]:
+                other_tabs_screens.append(
+                    _resolve_tab_screen_info(ot, sub_summary_map, form_summary_map, now_epoch)
+                )
 
         dev = device_by_user.get(u.id)
         is_paired = dev is not None
         live_phone = phone_live_by_user.get(u.id)
-        fallback_phone = (dev.last_telemetry if (dev and isinstance(dev.last_telemetry, dict)) else None)
+        fallback_phone = dev.last_telemetry if (dev and isinstance(dev.last_telemetry, dict)) else None
         phone_telemetry = live_phone or fallback_phone or {}
 
         phone_last_seen_ts: Optional[float] = None
@@ -790,7 +1176,9 @@ def build_clerk_monitor_snapshot(
             is_paired and phone_last_seen_ts and (now_epoch - phone_last_seen_ts) <= PHONE_TELEMETRY_TTL
         )
         phone_call_state = (
-            phone_telemetry.get("phone_call_state", "READY") if phone_online else ("OFFLINE" if is_paired else "UNPAIRED")
+            phone_telemetry.get("phone_call_state", "READY")
+            if phone_online
+            else ("OFFLINE" if is_paired else "UNPAIRED")
         )
 
         active_call_elapsed_sec = 0
@@ -798,44 +1186,23 @@ def build_clerk_monitor_snapshot(
             started_ts = phone_telemetry.get("active_call_started_ts") or phone_last_seen_ts or now_epoch
             active_call_elapsed_sec = max(0, int(now_epoch - float(started_ts)))
 
-        # Active screen / submission details
-        active_sub_info = None
-        sub_dwell_sec = 0
-        if web_status != "OFFLINE" and wdoc:
-            sid = wdoc.get("submission_id")
-            if sid and int(sid) in sub_summary_map:
-                active_sub_info = sub_summary_map[int(sid)]
-            elif sid:
-                active_sub_info = {
-                    "id": int(sid),
-                    "url": url_for("submissions.submission_edit", submission_id=int(sid)),
-                    "short_label": f"Submission #{sid}",
-                    "form_name": "",
-                    "observer_label": "",
-                    "location_name": "",
-                }
-            if wdoc.get("submission_opened_ts"):
-                sub_dwell_sec = max(0, int(now_epoch - float(wdoc["submission_opened_ts"])))
+        act_st = act_stats_by_user.get(ukey, {})
+        call_st = call_stats_by_user.get(ukey, {})
 
-        act_st = act_stats_by_user.get(u.id, {})
-        call_st = call_stats_by_user.get(u.id, {})
-
-        # Consecutive missed incoming calls count
         consec_missed = 0
-        for st in incoming_statuses_by_user.get(u.id, []):
+        for st in incoming_statuses_by_user.get(ukey, []):
             if st == "MISSED":
                 consec_missed += 1
             else:
                 break
 
-        active_sec_today = get_daily_active_seconds(deployment_id, u.id)
+        active_sec_today = active_sec_by_user.get(u.id, 0)
 
-        # Latest action timestamp across activity log, calls, and login
         candidate_dates = [
             dt
             for dt in (
-                act_st.get("last_activity_at"),
-                call_st.get("last_call_at"),
+                _parse_iso_naive(act_st.get("last_activity_iso")),
+                _parse_iso_naive(call_st.get("last_call_iso")),
                 to_naive_utc(u.current_login_at),
             )
             if dt is not None
@@ -852,14 +1219,13 @@ def build_clerk_monitor_snapshot(
             "consecutive_missed_calls": consec_missed,
             "missed_incoming_calls": call_st.get("missed_incoming", 0),
             "missing_audio_over_15s": call_st.get("missing_audio_over_15s", 0),
-            "last_3_completed_has_audio": completed_audio_by_user.get(u.id, []),
+            "last_3_completed_has_audio": completed_audio_by_user.get(ukey, []),
             "fast_verifications_under_10s": act_st.get("fast_verifications", 0),
             "short_completed_calls_under_8s": call_st.get("short_completed_calls", 0),
-            "recent_edits_15m": recent_edits_15m_map.get(u.id, 0),
+            "recent_edits_15m": recent_edits_15m_map.get(ukey, 0),
         }
         anomalies = evaluate_clerk_anomalies(rule_input, now_epoch)
 
-        # Update deployment-wide KPI counters before view filtering
         if web_status in ("ACTIVE", "IDLE"):
             kpi_online += 1
         if web_status == "ACTIVE":
@@ -880,41 +1246,8 @@ def build_clerk_monitor_snapshot(
                 if al["code"] in alert_counts:
                     alert_counts[al["code"]] += 1
 
-        # Apply search / alert / presence filters for table rows
         role_names = [r.name for r in (u.roles or [])]
-        if clean_search:
-            haystack = " ".join(
-                [
-                    u.display_name or "",
-                    u.email or "",
-                    u.username or "",
-                    dev.device_name if dev else "",
-                    active_sub_info["short_label"] if active_sub_info else "",
-                ]
-            ).lower()
-            if clean_search not in haystack:
-                continue
-
-        if clean_alert_filter:
-            if clean_alert_filter == "ANY":
-                if not anomalies:
-                    continue
-            elif not any(a["code"] == clean_alert_filter for a in anomalies):
-                continue
-
-        if clean_presence_filter:
-            if clean_presence_filter == "ONLINE" and web_status == "OFFLINE":
-                continue
-            elif clean_presence_filter == "ON_CALL" and phone_call_state not in (
-                "ON_CALL",
-                "DIALING_OUTGOING",
-                "RINGING_INCOMING",
-            ):
-                continue
-            elif clean_presence_filter in ("ACTIVE", "IDLE", "OFFLINE") and web_status != clean_presence_filter:
-                continue
-
-        clerk_rows.append(
+        all_clerks.append(
             {
                 "user_id": u.id,
                 "display_name": u.display_name or u.username or u.email,
@@ -925,10 +1258,10 @@ def build_clerk_monitor_snapshot(
                 "web_status": web_status,
                 "idle_seconds": idle_seconds,
                 "idle_minutes": idle_seconds // 60,
-                "page_label": (wdoc.get("page_label") or wdoc.get("page_path") or "") if (wdoc and web_status != "OFFLINE") else "",
-                "page_path": (wdoc.get("page_path") or "") if (wdoc and web_status != "OFFLINE") else "",
-                "active_submission": active_sub_info,
-                "submission_dwell_formatted": format_duration(sub_dwell_sec) if active_sub_info else "",
+                "tab_count": tab_count,
+                "extra_tab_count": max(0, tab_count - 1),
+                "current_screen": primary_screen,
+                "other_tabs": other_tabs_screens,
                 "active_work_today": format_active_work_duration(active_sec_today),
                 "active_seconds_today": active_sec_today,
                 "is_paired": is_paired,
@@ -939,7 +1272,9 @@ def build_clerk_monitor_snapshot(
                 "phone_call_state": phone_call_state,
                 "active_call_phone": phone_telemetry.get("active_call_phone") if phone_online else None,
                 "active_call_direction": phone_telemetry.get("active_call_direction") if phone_online else None,
-                "active_call_elapsed": format_duration(active_call_elapsed_sec) if active_call_elapsed_sec > 0 else "00m 00s",
+                "active_call_elapsed": format_duration(active_call_elapsed_sec)
+                if active_call_elapsed_sec > 0
+                else "00m 00s",
                 "battery_percent": phone_telemetry.get("battery_percent"),
                 "is_charging": bool(phone_telemetry.get("is_charging", False)),
                 "network_type": phone_telemetry.get("network_type") or "",
@@ -964,12 +1299,11 @@ def build_clerk_monitor_snapshot(
                 "formatted_talk_time": call_st.get("formatted_talk_time", "00m 00s"),
                 "last_action_iso": _iso_utc(last_action_dt),
                 "last_action_ago_sec": last_action_ago_sec,
-                "pending_nudges_count": int(pending_nudge_counts.get(u.id, 0)),
+                "pending_nudges_count": int(pending_nudge_counts.get(ukey, 0)),
                 "anomalies": anomalies,
             }
         )
 
-    # Sort priority: On Call first -> Active -> Idle -> Paired Offline -> Unpaired Offline
     def _row_sort_key(row: Dict[str, Any]):
         call_rank = 0 if row["phone_call_state"] in ("ON_CALL", "RINGING_INCOMING", "DIALING_OUTGOING") else 1
         pres_rank = {"ACTIVE": 0, "IDLE": 1, "OFFLINE": 2}.get(row["web_status"], 3)
@@ -977,11 +1311,12 @@ def build_clerk_monitor_snapshot(
         pair_rank = 0 if row["is_paired"] else 1
         return (call_rank, pres_rank, alert_rank, pair_rank, row["display_name"].lower())
 
-    clerk_rows.sort(key=_row_sort_key)
+    all_clerks.sort(key=_row_sort_key)
 
-    return {
+    base_snap = {
         "generated_at": _iso_utc(now_dt),
-        "window": window,
+        "timezone": _configured_monitor_tz(),
+        "window": window_code,
         "kpis": {
             "total_clerks": len(users),
             "online_clerks": kpi_online,
@@ -995,16 +1330,83 @@ def build_clerk_monitor_snapshot(
             "clerks_with_alerts": kpi_alerts_clerks,
         },
         "alert_counts": alert_counts,
-        "clerks": clerk_rows,
+        "clerks": all_clerks,
+    }
+    _redis_set_json(cache_key, base_snap, WALLBOARD_SNAPSHOT_CACHE_TTL)
+    return base_snap
+
+
+def build_clerk_monitor_snapshot(
+    deployment_id: int,
+    window: str = "today",
+    alert_filter: str = "",
+    presence_filter: str = "",
+    search_q: str = "",
+) -> Dict[str, Any]:
+    """Return the cached deployment wallboard snapshot filtered by the Admin's active UI controls."""
+    window_code = (window or "today").strip().lower()
+    if window_code not in ("1h", "today", "24h", "all"):
+        window_code = "today"
+
+    base = _load_or_build_base_snapshot(deployment_id, window_code)
+    clean_search = (search_q or "").strip().lower()
+    clean_alert = (alert_filter or "").strip().upper()
+    clean_presence = (presence_filter or "").strip().upper()
+
+    if not clean_search and not clean_alert and not clean_presence:
+        return base
+
+    filtered_clerks: List[Dict[str, Any]] = []
+    for c in base.get("clerks", []):
+        if clean_search:
+            scr = c.get("current_screen") or {}
+            other_lbls = " ".join((ot.get("label") or "") for ot in (c.get("other_tabs") or []))
+            haystack = " ".join(
+                [
+                    c.get("display_name") or "",
+                    c.get("email") or "",
+                    c.get("username") or "",
+                    c.get("device_name") or "",
+                    scr.get("label") or "",
+                    other_lbls,
+                ]
+            ).lower()
+            if clean_search not in haystack:
+                continue
+
+        anomalies = c.get("anomalies") or []
+        if clean_alert:
+            if clean_alert == "ANY":
+                if not anomalies:
+                    continue
+            elif not any(a.get("code") == clean_alert for a in anomalies):
+                continue
+
+        if clean_presence:
+            w_st = c.get("web_status")
+            p_st = c.get("phone_call_state")
+            if clean_presence == "ONLINE" and w_st == "OFFLINE":
+                continue
+            elif clean_presence == "ON_CALL" and p_st not in ("ON_CALL", "DIALING_OUTGOING", "RINGING_INCOMING"):
+                continue
+            elif clean_presence in ("ACTIVE", "IDLE", "OFFLINE") and w_st != clean_presence:
+                continue
+
+        filtered_clerks.append(c)
+
+    return {
+        **base,
+        "clerks": filtered_clerks,
     }
 
 
 def build_clerk_timeline(deployment_id: int, clerk_user_id: int, limit: int = 60) -> Optional[Dict[str, Any]]:
-    """Build chronological Click-to-Inspect timeline merging edits, logins, nudges, and playable calls."""
+    """Build chronological Click-to-Inspect timeline merging edits, logins, nudges, open tabs, and playable calls."""
     clerk = models.User.query.filter_by(id=clerk_user_id, deployment_id=deployment_id).first()
     if not clerk:
         return None
 
+    now_epoch = time.time()
     dev = (
         ClerkDevice.query.filter_by(deployment_id=deployment_id, user_id=clerk.id, is_active=True)
         .order_by(ClerkDevice.paired_at.desc())
@@ -1013,6 +1415,27 @@ def build_clerk_timeline(deployment_id: int, clerk_user_id: int, limit: int = 60
     live_phone = _redis_get_json(f"apollo:mon:phone:{deployment_id}:{clerk.id}")
     phone_telemetry = live_phone or (dev.last_telemetry if (dev and isinstance(dev.last_telemetry, dict)) else {}) or {}
 
+    # Include live open browser tabs summary for the inspector
+    tabs_map = _load_clerk_tabs_map(deployment_id, clerk.id)
+    merged_tabs = merge_clerk_tabs(tabs_map, now_epoch, WEB_HEARTBEAT_OFFLINE_SECONDS)
+    open_sub_ids = merged_tabs["open_submission_ids"]
+    valid_subs = _filter_valid_deployment_submission_ids(deployment_id, open_sub_ids)
+
+    open_tabs_info: List[Dict[str, Any]] = []
+    for t in merged_tabs["live_tabs"]:
+        sid = t.get("submission_id")
+        if sid and int(sid) in valid_subs:
+            open_tabs_info.append(
+                {
+                    "label": f"Submission #{sid}",
+                    "url": url_for("submissions.submission_edit", submission_id=int(sid)),
+                    "focused": bool(t.get("focused")),
+                }
+            )
+        else:
+            lbl = (t.get("page_label") or t.get("page_path") or "Apollo Tab").split(" · ")[0]
+            open_tabs_info.append({"label": lbl[:70], "url": None, "focused": bool(t.get("focused"))})
+
     activities = (
         ClerkActivityLog.query.filter_by(deployment_id=deployment_id, user_id=clerk.id)
         .order_by(ClerkActivityLog.created.desc())
@@ -1020,6 +1443,8 @@ def build_clerk_timeline(deployment_id: int, clerk_user_id: int, limit: int = 60
         .all()
     )
 
+    # Validate submission links on timeline items so deleted submissions never produce dead links
+    act_sub_ids = [int(a.submission_id) for a in activities if a.submission_id]
     effective_ts = func.coalesce(models.ContactHistory.started_at, models.ContactHistory.created)
     calls = (
         models.ContactHistory.query.options(joinedload(models.ContactHistory.participant))
@@ -1031,6 +1456,8 @@ def build_clerk_timeline(deployment_id: int, clerk_user_id: int, limit: int = 60
         .limit(limit)
         .all()
     )
+    call_sub_ids = [int(c.submission_id) for c in calls if c.submission_id]
+    valid_timeline_subs = _filter_valid_deployment_submission_ids(deployment_id, act_sub_ids + call_sub_ids)
 
     nudges = (
         SupervisorNudge.query.options(joinedload(SupervisorNudge.sender))
@@ -1043,9 +1470,10 @@ def build_clerk_timeline(deployment_id: int, clerk_user_id: int, limit: int = 60
     events: List[Dict[str, Any]] = []
 
     for act in activities:
+        has_valid_sub = bool(act.submission_id and int(act.submission_id) in valid_timeline_subs)
         sub_url = (
             url_for("submissions.submission_edit", submission_id=act.submission_id)
-            if act.submission_id
+            if has_valid_sub
             else None
         )
         events.append(
@@ -1055,7 +1483,7 @@ def build_clerk_timeline(deployment_id: int, clerk_user_id: int, limit: int = 60
                 "timestamp": _iso_utc(act.created),
                 "sort_ts": _epoch_utc(act.created) or 0.0,
                 "summary": act.summary,
-                "submission_id": act.submission_id,
+                "submission_id": act.submission_id if has_valid_sub else None,
                 "submission_url": sub_url,
                 "dwell_seconds": act.dwell_seconds,
             }
@@ -1063,15 +1491,18 @@ def build_clerk_timeline(deployment_id: int, clerk_user_id: int, limit: int = 60
 
     for c in calls:
         ts = c.effective_timestamp
+        has_valid_sub = bool(c.submission_id and int(c.submission_id) in valid_timeline_subs)
         sub_url = (
             url_for("submissions.submission_edit", submission_id=c.submission_id)
-            if c.submission_id
+            if has_valid_sub
             else None
         )
         audio_url = url_for("calls.stream_call_audio", call_id=c.id) if c.has_audio else None
         download_url = url_for("calls.stream_call_audio", call_id=c.id, download=1) if c.has_audio else None
         dir_label = "Incoming" if c.resolved_direction == "INCOMING" else "Outgoing"
-        obs_name = c.resolved_observer_name or ("Unmatched Caller" if c.resolved_direction == "INCOMING" else "Observer")
+        obs_name = c.resolved_observer_name or (
+            "Unmatched Caller" if c.resolved_direction == "INCOMING" else "Observer"
+        )
         events.append(
             {
                 "kind": "CALL",
@@ -1085,7 +1516,7 @@ def build_clerk_timeline(deployment_id: int, clerk_user_id: int, limit: int = 60
                 "observer_name": obs_name,
                 "is_matched_observer": bool(c.participant_id),
                 "duration_formatted": format_duration(c.duration_seconds),
-                "submission_id": c.submission_id,
+                "submission_id": c.submission_id if has_valid_sub else None,
                 "submission_url": sub_url,
                 "has_audio": c.has_audio,
                 "audio_url": audio_url,
@@ -1116,6 +1547,7 @@ def build_clerk_timeline(deployment_id: int, clerk_user_id: int, limit: int = 60
             "display_name": clerk.display_name or clerk.email,
             "email": clerk.email,
             "active_work_today": format_active_work_duration(get_daily_active_seconds(deployment_id, clerk.id)),
+            "open_tabs": open_tabs_info,
         },
         "device": {
             "is_paired": dev is not None,
@@ -1138,7 +1570,7 @@ def send_supervisor_nudges(
     is_broadcast: bool = False,
     send_to_phone: bool = True,
 ) -> Dict[str, int]:
-    """Persist SupervisorNudge rows for target clerks and push optional FCM alerts to their paired phones."""
+    """Persist SupervisorNudge rows, set Redis nudge flags, and push optional FCM alerts."""
     clean_severity = severity.strip().upper() if severity else "WARNING"
     if clean_severity not in VALID_NUDGE_SEVERITIES:
         clean_severity = "WARNING"
@@ -1183,6 +1615,11 @@ def send_supervisor_nudges(
         created_rows.append((nudge, fcm_tok))
 
     db.session.commit()
+
+    # Arm Redis pending-nudge flags so recipients' next heartbeat fetches the new nudge
+    for u in recipients:
+        set_pending_nudge_flag(u.id, True)
+    invalidate_wallboard_cache(deployment_id)
 
     phone_pushed = 0
     sender_label = sender.display_name or sender.email or "Supervisor"

@@ -803,6 +803,12 @@ def submission_edit(submission_id):
                 update_params["extra_data"] = submission.extra_data.copy()
 
                 if changed:
+                    from apollo.calls.monitoring import log_clerk_activity, parse_client_dwell_seconds
+                    from apollo.calls.monitoring_rules import extract_choice_code
+
+                    old_inc_code = extract_choice_code(submission.incident_status)
+                    new_inc_code = extract_choice_code(new_incident_status)
+
                     db.session.add_all(attachments)
 
                     for attachment in deleted_attachments:
@@ -812,16 +818,21 @@ def submission_edit(submission_id):
                     db.session.commit()
                     update_submission_version(submission)
 
-                    from apollo.calls.monitoring import log_clerk_activity, parse_client_dwell_seconds
-
+                    inc_verified = new_inc_code == "confirmed" and old_inc_code != "confirmed"
+                    inc_action = "SUBMISSION_VERIFIED" if inc_verified else "SUBMISSION_EDITED"
+                    inc_verb = "Verified" if inc_verified else "Updated"
                     obs_tag = f" (Observer {submission.participant.participant_id})" if submission.participant else ""
                     log_clerk_activity(
                         current_user._get_current_object(),
-                        action_type="SUBMISSION_EDITED",
-                        summary=f"Updated Incident #{submission.id}{obs_tag}",
+                        action_type=inc_action,
+                        summary=f"{inc_verb} Incident #{submission.id}{obs_tag}",
                         submission_id=submission.id,
                         dwell_seconds=parse_client_dwell_seconds(request.form),
-                        details={"form_type": "INCIDENT", "incident_status": str(new_incident_status or "")},
+                        details={
+                            "form_type": "INCIDENT",
+                            "incident_status": new_inc_code,
+                            "verified_fields_added": 1 if inc_verified else 0,
+                        },
                     )
 
                 if request.form.get("next"):
@@ -960,20 +971,23 @@ def submission_edit(submission_id):
                         if extra_data:
                             update_params["extra_data"] = extra_data
 
-                        was_master_verified = str(master_submission.verification_status or "") == "4"
-                        was_master_quarantined = bool(str(master_submission.quarantine_status or ""))
+                        from apollo.calls.monitoring import log_clerk_activity, parse_client_dwell_seconds
+                        from apollo.calls.monitoring_rules import extract_choice_code
+
+                        old_master_ver_code = extract_choice_code(master_submission.verification_status)
+                        old_master_quar_code = extract_choice_code(master_submission.quarantine_status)
+                        new_master_ver_code = extract_choice_code(new_verification_status)
+                        new_master_quar_code = extract_choice_code(new_quarantine_status)
 
                         services.submissions.find(id=master_submission.id).update(
                             update_params, synchronize_session=False
                         )
                         db.session.commit()
 
-                        from apollo.calls.monitoring import log_clerk_activity, parse_client_dwell_seconds
-
                         m_action = "MASTER_EDITED"
-                        if new_verification_status == "4" and not was_master_verified:
+                        if new_master_ver_code == "4" and old_master_ver_code != "4":
                             m_action = "SUBMISSION_VERIFIED"
-                        elif new_quarantine_status and not was_master_quarantined:
+                        elif new_master_quar_code and new_master_quar_code != old_master_quar_code:
                             m_action = "SUBMISSION_QUARANTINED"
                         log_clerk_activity(
                             current_user._get_current_object(),
@@ -981,7 +995,12 @@ def submission_edit(submission_id):
                             summary=f"{m_action.replace('_', ' ').title()} #{master_submission.id}",
                             submission_id=submission.id,
                             dwell_seconds=parse_client_dwell_seconds(request.form),
-                            details={"master_submission_id": master_submission.id, "selection": "ps"},
+                            details={
+                                "master_submission_id": master_submission.id,
+                                "selection": "ps",
+                                "verification_status": new_master_ver_code,
+                                "verified_fields_added": 1 if m_action == "SUBMISSION_VERIFIED" else 0,
+                            },
                         )
 
                 else:
@@ -1106,8 +1125,20 @@ def submission_edit(submission_id):
                         if extra_data:
                             update_params["extra_data"] = extra_data
 
-                        was_obs_verified = str(submission.verification_status or "") == "4"
-                        was_obs_quarantined = bool(str(submission.quarantine_status or ""))
+                        from apollo.calls.monitoring import log_clerk_activity, parse_client_dwell_seconds
+                        from apollo.calls.monitoring_rules import extract_choice_code
+
+                        old_obs_ver_code = extract_choice_code(submission.verification_status)
+                        old_obs_quar_code = extract_choice_code(submission.quarantine_status)
+                        old_verified_set = set(submission.verified_fields or [])
+                        new_verified_set = (
+                            set(update_params.get("verified_fields") or [])
+                            if "verified_fields" in update_params
+                            else old_verified_set
+                        )
+                        newly_verified_tags = sorted(new_verified_set - old_verified_set)
+                        new_obs_ver_code = extract_choice_code(new_verification_status)
+                        new_obs_quar_code = extract_choice_code(new_quarantine_status)
 
                         services.submissions.find(id=submission.id).update(update_params)
 
@@ -1122,27 +1153,39 @@ def submission_edit(submission_id):
                         db.session.commit()
                         update_submission_version(submission)
 
-                        from apollo.calls.monitoring import log_clerk_activity, parse_client_dwell_seconds
+                        is_status_newly_confirmed = new_obs_ver_code == "4" and old_obs_ver_code != "4"
+                        is_fields_newly_verified = len(newly_verified_tags) > 0
 
                         obs_action = "SUBMISSION_EDITED"
                         obs_verb = "Updated"
-                        if new_verification_status == "4" and not was_obs_verified:
+                        if is_status_newly_confirmed or is_fields_newly_verified:
                             obs_action = "SUBMISSION_VERIFIED"
                             obs_verb = "Verified"
-                        elif new_quarantine_status and not was_obs_quarantined:
+                        elif new_obs_quar_code and new_obs_quar_code != old_obs_quar_code:
                             obs_action = "SUBMISSION_QUARANTINED"
                             obs_verb = "Quarantined"
+
                         obs_tag = f" (Observer {submission.participant.participant_id})" if submission.participant else ""
+                        vf_suffix = (
+                            f" [{len(newly_verified_tags)} QA field(s) verified]"
+                            if is_fields_newly_verified
+                            else ""
+                        )
                         log_clerk_activity(
                             current_user._get_current_object(),
                             action_type=obs_action,
-                            summary=f"{obs_verb} Submission #{submission.id}{obs_tag}",
+                            summary=f"{obs_verb} Submission #{submission.id}{obs_tag}{vf_suffix}",
                             submission_id=submission.id,
                             dwell_seconds=parse_client_dwell_seconds(request.form),
                             details={
                                 "changed_fields_count": len(changed_fields),
-                                "verification_status": str(new_verification_status or ""),
-                                "quarantine_status": str(new_quarantine_status or ""),
+                                "verification_status": new_obs_ver_code,
+                                "quarantine_status": new_obs_quar_code,
+                                "verified_field_tags": newly_verified_tags,
+                                "verified_fields_added": len(newly_verified_tags)
+                                if is_fields_newly_verified
+                                else (1 if is_status_newly_confirmed else 0),
+                                "total_verified_fields": len(new_verified_set),
                             },
                         )
                 else:

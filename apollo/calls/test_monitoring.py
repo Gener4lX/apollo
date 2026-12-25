@@ -1,14 +1,19 @@
 # -*- coding: utf-8 -*-
 """Unit tests for real-time clerk monitoring rules, presence classification, and collision filtering."""
 
+from datetime import datetime
 import unittest
 
 from monitoring_rules import (
     classify_web_presence,
+    compute_local_day_start_naive_utc,
     evaluate_clerk_anomalies,
+    extract_choice_code,
     filter_other_submission_viewers,
     format_active_work_duration,
+    merge_clerk_tabs,
     sanitize_phone_telemetry_payload,
+    sanitize_tab_descriptor,
 )
 
 
@@ -143,6 +148,90 @@ class ClerkMonitoringRulesTestCase(unittest.TestCase):
         )
         codes2 = {a["code"] for a in flagged_phone_and_idle}
         self.assertEqual(codes2, {"PHONE_HEALTH_ISSUE", "EXTENDED_IDLE"})
+
+    def test_extract_choice_code(self):
+        class FakeChoice:
+            def __init__(self, code, label):
+                self.code = code
+                self.value = label
+
+            def __str__(self):
+                return self.value
+
+        self.assertEqual(extract_choice_code(None), "")
+        self.assertEqual(extract_choice_code("4"), "4")
+        self.assertEqual(extract_choice_code(FakeChoice("4", "Confirmed")), "4")
+        self.assertEqual(extract_choice_code(FakeChoice("", "Unconfirmed")), "")
+
+    def test_addis_ababa_day_boundary(self):
+        # 22:30 UTC on Dec 25 is 01:30 AM Dec 26 in Addis Ababa (UTC+3)
+        utc_late_evening = datetime(2026, 12, 25, 22, 30, 0)
+        day_start_utc, local_day = compute_local_day_start_naive_utc(utc_late_evening, "Africa/Addis_Ababa")
+        self.assertEqual(local_day, "2026-12-26")
+        self.assertEqual(day_start_utc, datetime(2026, 12, 25, 21, 0, 0))
+
+        # Default "UTC" setting also resolves to Addis Ababa per deployment requirement
+        day_start_default, local_day_default = compute_local_day_start_naive_utc(utc_late_evening, "UTC")
+        self.assertEqual(local_day_default, "2026-12-26")
+        self.assertEqual(day_start_default, datetime(2026, 12, 25, 21, 0, 0))
+
+    def test_multi_tab_sanitization_and_merge(self):
+        now = 50_000.0
+        # List page with a form_id must NOT treat form_id or submission_id as a submission
+        list_tab = sanitize_tab_descriptor(
+            {
+                "tab_id": "t_list",
+                "page_kind": "submission_list",
+                "page_path": "/submissions/3",
+                "submission_id": 3,  # ignored because page_kind != "submission"
+                "form_id": 3,
+                "focused": False,
+                "idle_seconds": 300,
+            },
+            now,
+        )
+        self.assertIsNone(list_tab["submission_id"])
+        self.assertEqual(list_tab["form_id"], 3)
+
+        sub_tab_active = sanitize_tab_descriptor(
+            {
+                "tab_id": "t_sub1",
+                "page_kind": "submission",
+                "page_path": "/submission/14822",
+                "submission_id": 14822,
+                "form_id": 3,
+                "focused": True,
+                "idle_seconds": 8,
+            },
+            now,
+        )
+        sub_tab_bg = sanitize_tab_descriptor(
+            {
+                "tab_id": "t_sub2",
+                "page_kind": "submission",
+                "page_path": "/submission/14900",
+                "submission_id": 14900,
+                "focused": False,
+                "idle_seconds": 240,
+            },
+            now,
+        )
+        stale_tab = dict(sub_tab_bg, tab_id="t_stale", submission_id=99999, updated_ts=now - 120)
+
+        merged = merge_clerk_tabs(
+            {
+                "t_list": list_tab,
+                "t_sub1": sub_tab_active,
+                "t_sub2": sub_tab_bg,
+                "t_stale": stale_tab,
+            },
+            now,
+        )
+        self.assertEqual(merged["web_status"], "ACTIVE")
+        self.assertEqual(merged["idle_seconds"], 8)
+        self.assertEqual(merged["tab_count"], 3)  # stale tab pruned
+        self.assertEqual(merged["primary_tab"]["tab_id"], "t_sub1")
+        self.assertEqual(merged["open_submission_ids"], [14822, 14900])
 
 
 if __name__ == "__main__":

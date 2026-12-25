@@ -172,7 +172,7 @@
         <label class="small font-weight-bold text-muted mb-1">{{ _('Metrics Window') }}</label>
         <select id="filterWindowSelect" class="form-control form-control-sm">
           <option value="1h" {% if selected_window == '1h' %}selected{% endif %}>{{ _('Last 1 Hour') }}</option>
-          <option value="today" {% if selected_window == 'today' %}selected{% endif %}>{{ _('Today (Current Shift)') }}</option>
+          <option value="today" {% if selected_window == 'today' %}selected{% endif %}>{{ _('Today (Addis Ababa Shift)') }}</option>
           <option value="24h" {% if selected_window == '24h' %}selected{% endif %}>{{ _('Last 24 Hours') }}</option>
           <option value="all" {% if selected_window == 'all' %}selected{% endif %}>{{ _('All Time') }}</option>
         </select>
@@ -444,18 +444,28 @@
     if (c.web_status === 'OFFLINE') {
       return '<span class="small text-muted">Last action: ' + esc(formatAgo(c.last_action_ago_sec)) + '</span>';
     }
-    if (c.active_submission) {
-      var sub = c.active_submission;
-      var locLine = sub.location_name ? '<div class="small text-muted">' + esc(sub.location_name) + '</div>' : '';
-      return '<div><a href="' + esc(sub.url) + '" target="_blank" class="font-weight-bold">' +
-        esc(sub.short_label) + '</a> <span class="badge badge-light border text-monospace">' +
-        esc(c.submission_dwell_formatted) + '</span></div>' + locLine;
+    var scr = c.current_screen;
+    if (!scr) {
+      return '<span class="small text-muted">Browsing Apollo</span>';
     }
-    if (c.page_path) {
-      return '<div class="small text-monospace text-truncate" style="max-width: 220px;" title="' + esc(c.page_label || c.page_path) + '">' +
-        esc(c.page_path) + '</div>';
+
+    var extraTabsHtml = '';
+    if (c.extra_tab_count && c.extra_tab_count > 0) {
+      var otherTitles = (c.other_tabs || []).map(function (ot) { return ot.label || 'Tab'; }).join(' | ');
+      extraTabsHtml = ' <span class="badge badge-info" title="Also open: ' + esc(otherTitles) + '">+' +
+        esc(c.extra_tab_count) + (c.extra_tab_count === 1 ? ' tab' : ' tabs') + '</span>';
     }
-    return '<span class="small text-muted">Browsing Apollo</span>';
+
+    var dwellHtml = scr.dwell_formatted
+      ? ' <span class="badge badge-light border text-monospace">' + esc(scr.dwell_formatted) + '</span>'
+      : '';
+
+    var mainHtml = scr.url
+      ? '<a href="' + esc(scr.url) + '" target="_blank" class="font-weight-bold">' + esc(scr.label) + '</a>'
+      : '<span class="small font-weight-bold text-dark">' + esc(scr.label) + '</span>';
+
+    var subLine = scr.sub_label ? '<div class="small text-muted">' + esc(scr.sub_label) + '</div>' : '';
+    return '<div>' + mainHtml + dwellHtml + extraTabsHtml + '</div>' + subLine;
   }
 
   function renderAlertsCol(c) {
@@ -631,6 +641,19 @@
         }
         document.getElementById('inspectFooterLeft').innerHTML = footerBtns;
 
+        var openTabsHtml = '';
+        if (clerk.open_tabs && clerk.open_tabs.length > 0) {
+          var tabLinks = clerk.open_tabs.map(function (ot) {
+            var focusStar = ot.focused ? '<i class="fa fa-bullseye text-success mr-1" title="Focused tab"></i>' : '';
+            if (ot.url) {
+              return '<span class="badge badge-light border mr-1 mb-1">' + focusStar +
+                '<a href="' + esc(ot.url) + '" target="_blank">' + esc(ot.label) + '</a></span>';
+            }
+            return '<span class="badge badge-light border mr-1 mb-1">' + focusStar + esc(ot.label) + '</span>';
+          }).join('');
+          openTabsHtml = '<div class="small mt-2"><strong>Open Browser Tabs (' + clerk.open_tabs.length + '):</strong> ' + tabLinks + '</div>';
+        }
+
         if (dev.is_paired) {
           var missingPerms = (tel.missing_permissions && tel.missing_permissions.length)
             ? '<div class="small text-danger mt-1">Missing permissions: ' + esc(tel.missing_permissions.join(', ')) + '</div>'
@@ -644,12 +667,13 @@
                   (tel.network_type ? ' &middot; <strong>Network:</strong> ' + esc(tel.network_type) : '') +
                   ' &middot; <strong>Queued Uploads:</strong> ' + esc(tel.pending_upload_count || 0) +
                   ' &middot; <strong>Folder Ready:</strong> ' + (tel.recordings_folder_ok === false ? '<span class="text-danger font-weight-bold">No</span>' : '<span class="text-success font-weight-bold">Yes</span>') +
-                '</div>' + missingPerms +
+                '</div>' + missingPerms + openTabsHtml +
               '</div>' +
             '</div>';
         } else {
           document.getElementById('inspectDeviceDiagnostics').innerHTML =
-            '<div class="alert alert-secondary py-2 small mb-0"><i class="fa fa-unlink mr-1"></i>No companion Android phone is currently paired to this clerk.</div>';
+            '<div class="alert alert-secondary py-2 small mb-0"><div><i class="fa fa-unlink mr-1"></i>No companion Android phone is currently paired to this clerk.</div>' +
+            openTabsHtml + '</div>';
         }
 
         var events = data.events || [];

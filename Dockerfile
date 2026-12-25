@@ -1,7 +1,7 @@
 ## PYTHON-BASE
 FROM python:3.11-slim AS python-base
 
-LABEL maintainer="Tim Akinbo <takinbo@timbaobjects.com>"
+LABEL maintainer="Firaol Seifu <firaol@cecoe.org>"
 
 # python
 ENV PYTHONUNBUFFERED=1 \
@@ -32,18 +32,18 @@ ENV PATH="$POETRY_HOME/bin:$VENV_PATH/bin:$PATH"
 
 RUN apt-get update \
     && apt-get install --no-install-recommends -y \
-        git \
-        libgeos-dev \
-        libmagic1
+    git \
+    libgeos-dev \
+    libmagic1
 RUN git config --global --add safe.directory $PYSETUP_PATH
 
 ## BUILDER-BASE
 FROM python-base AS builder-base
 RUN apt-get install --no-install-recommends -y \
-        # deps for installing poetry
-        curl \
-        # deps for building python deps
-        build-essential
+    # deps for installing poetry
+    curl \
+    # deps for building python deps
+    build-essential
 
 # install poetry - respects $POETRY_VERSION & $POETRY_HOME
 # The --mount will mount the buildx cache directory to where
@@ -88,10 +88,10 @@ EOF
 
 RUN mkdir -p /etc/apt/keyrings
 RUN curl --fail --silent --show-error --location https://dl.google.com/linux/linux_signing_key.pub \
-        | gpg --dearmor \
-        | tee /etc/apt/keyrings/google.gpg \
+    | gpg --dearmor \
+    | tee /etc/apt/keyrings/google.gpg \
     && echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/google.gpg] https://dl.google.com/linux/chrome/deb/ stable main" \
-        | tee /etc/apt/sources.list.d/google-chrome.list \
+    | tee /etc/apt/sources.list.d/google-chrome.list \
     && ln --symbolic /dev/null /etc/apt/trusted.gpg.d/google-chrome.gpg \
     && apt update \
     && apt install --no-install-recommends -y google-chrome-stable

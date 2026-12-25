@@ -87,6 +87,7 @@ class ClerkActivityLog(BaseModel):
     __tablename__ = "clerk_activity_log"
     __table_args__ = (
         db.Index("ix_clerk_activity_dep_user_created", "deployment_id", "user_id", "created"),
+        db.Index("ix_clerk_activity_dep_action_created", "deployment_id", "action_type", "created"),
     )
 
     id = db.Column(db.Integer, primary_key=True)

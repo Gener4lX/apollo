@@ -652,6 +652,10 @@ ${(props.last_updated ? `
 {% endblock %}
 
 {% block content -%}
+<div id="apolloMonitorPageContext" class="d-none"
+     data-page-kind="submission_list"
+     data-form-id="{{ form.id }}"
+     data-page-label="{{ form.name }}"></div>
 <div class="row">
   <div class="col-md-12">
     {{ render_filter_form(form, filter_form, location) }}

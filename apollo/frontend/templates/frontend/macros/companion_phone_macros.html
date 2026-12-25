@@ -635,14 +635,132 @@
   var activeNudgeQueue = [];
   var currentlyDisplayedNudge = null;
   var heartbeatTimer = null;
+  var tabBroadcastTimer = null;
 
-  function detectCurrentSubmissionId() {
+  var myTabId = 't_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
+  var peerTabsMap = {};
+  var monitorChannel = (typeof window.BroadcastChannel === 'function')
+    ? new window.BroadcastChannel('apollo_clerk_monitor_v1')
+    : null;
+  var LEADER_LEASE_KEY = 'apollo_mon_leader_v1';
+  var LEADER_LEASE_MS = 28000;
+  var lastLeaderSendMs = 0;
+
+  function readAuthoritativePageContext() {
+    var ctxEl = document.getElementById('apolloMonitorPageContext');
+    if (ctxEl) {
+      var kind = ctxEl.getAttribute('data-page-kind') || 'other';
+      var subRaw = ctxEl.getAttribute('data-submission-id');
+      var formRaw = ctxEl.getAttribute('data-form-id');
+      var lbl = ctxEl.getAttribute('data-page-label') || document.title || '';
+      return {
+        page_kind: kind,
+        submission_id: subRaw ? (parseInt(subRaw, 10) || null) : null,
+        form_id: formRaw ? (parseInt(formRaw, 10) || null) : null,
+        page_label: lbl.slice(0, 140)
+      };
+    }
     var root = document.getElementById('companionCallLogRoot');
     if (root && root.getAttribute('data-submission-id')) {
-      return parseInt(root.getAttribute('data-submission-id'), 10) || null;
+      var sid = parseInt(root.getAttribute('data-submission-id'), 10) || null;
+      return {
+        page_kind: sid ? 'submission' : 'other',
+        submission_id: sid,
+        form_id: null,
+        page_label: (document.title || '').slice(0, 140)
+      };
     }
-    var m = (window.location.pathname || '').match(/\/submissions\/(\d+)(?:\/|$)/);
-    return m ? (parseInt(m[1], 10) || null) : null;
+    var path = window.location.pathname || '/';
+    var isDash = (path === '/' || path.indexOf('/dashboard') === 0);
+    return {
+      page_kind: isDash ? 'dashboard' : 'other',
+      submission_id: null,
+      form_id: null,
+      page_label: (document.title || path).slice(0, 140)
+    };
+  }
+
+  function buildLocalTabDescriptor() {
+    var ctx = readAuthoritativePageContext();
+    var idleSec = Math.max(0, Math.floor((Date.now() - lastInteractionAtMs) / 1000));
+    var isVisible = !document.hidden;
+    var hasFocus = isVisible && (typeof document.hasFocus === 'function' ? document.hasFocus() : true);
+    return {
+      tab_id: myTabId,
+      page_kind: ctx.page_kind,
+      page_path: window.location.pathname || '/',
+      page_label: ctx.page_label,
+      submission_id: ctx.submission_id,
+      form_id: ctx.form_id,
+      focused: hasFocus,
+      visible: isVisible,
+      idle_seconds: idleSec,
+      opened_ts: Math.floor(pageOpenedAtMs / 1000),
+      local_ts: Date.now()
+    };
+  }
+
+  function broadcastMyTabState() {
+    if (!monitorChannel) return;
+    try {
+      monitorChannel.postMessage({ type: 'TAB_STATE', tab: buildLocalTabDescriptor() });
+    } catch (e) {}
+  }
+
+  function tryAcquireOrRenewLeadership() {
+    if (!monitorChannel) return true; // Fallback when BroadcastChannel is unsupported
+    var now = Date.now();
+    try {
+      var raw = window.localStorage.getItem(LEADER_LEASE_KEY);
+      var lease = raw ? JSON.parse(raw) : null;
+      if (!lease || !lease.tab_id || Number(lease.expires_at || 0) <= now || lease.tab_id === myTabId) {
+        window.localStorage.setItem(
+          LEADER_LEASE_KEY,
+          JSON.stringify({ tab_id: myTabId, expires_at: now + LEADER_LEASE_MS })
+        );
+        var verifyRaw = window.localStorage.getItem(LEADER_LEASE_KEY);
+        var verify = verifyRaw ? JSON.parse(verifyRaw) : null;
+        return Boolean(verify && verify.tab_id === myTabId);
+      }
+      return false;
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function releaseLeadershipIfMine() {
+    try {
+      var raw = window.localStorage.getItem(LEADER_LEASE_KEY);
+      var lease = raw ? JSON.parse(raw) : null;
+      if (lease && lease.tab_id === myTabId) {
+        window.localStorage.removeItem(LEADER_LEASE_KEY);
+      }
+    } catch (e) {}
+    if (monitorChannel) {
+      try {
+        monitorChannel.postMessage({ type: 'TAB_CLOSE', tab_id: myTabId });
+      } catch (e) {}
+    }
+  }
+
+  function collectAllBrowserTabs() {
+    var now = Date.now();
+    var myTab = buildLocalTabDescriptor();
+    var list = [myTab];
+    Object.keys(peerTabsMap).forEach(function (tid) {
+      if (tid === myTabId) return;
+      var peer = peerTabsMap[tid];
+      if (!peer || (now - Number(peer.local_ts || 0)) > 25000) {
+        delete peerTabsMap[tid];
+        return;
+      }
+      list.push(peer);
+    });
+    list.sort(function (a, b) {
+      if (a.focused !== b.focused) return a.focused ? -1 : 1;
+      return a.idle_seconds - b.idle_seconds;
+    });
+    return list.slice(0, 8);
   }
 
   function updateCollisionBanner(otherViewers) {
@@ -661,6 +779,20 @@
       parts.join(', ') + ' currently ' + (otherViewers.length === 1 ? 'has' : 'have') +
       ' this submission open. Coordinate before editing or placing duplicate calls.';
     banner.classList.remove('d-none');
+  }
+
+  function applyServerHeartbeatNotices(data) {
+    if (!data) return;
+    var myCtx = readAuthoritativePageContext();
+    if (myCtx.submission_id) {
+      var bySub = data.collisions_by_submission || {};
+      var viewers = bySub[String(myCtx.submission_id)] || data.other_viewers || [];
+      updateCollisionBanner(viewers);
+    }
+    // Display nudge modal preferentially in visible/focused tab (or leader if all backgrounded)
+    if (!document.hidden || tryAcquireOrRenewLeadership()) {
+      enqueuePendingNudges(data.pending_nudges || []);
+    }
   }
 
   function showNextQueuedNudge() {
@@ -707,6 +839,17 @@
     showNextQueuedNudge();
   }
 
+  function dismissNudgeLocally(nudgeId) {
+    activeNudgeQueue = activeNudgeQueue.filter(function (q) { return q.id !== nudgeId; });
+    if (currentlyDisplayedNudge && currentlyDisplayedNudge.id === nudgeId) {
+      if (window.jQuery && document.getElementById('supervisorNudgeModal')) {
+        window.jQuery('#supervisorNudgeModal').modal('hide');
+      }
+      currentlyDisplayedNudge = null;
+      window.setTimeout(showNextQueuedNudge, 300);
+    }
+  }
+
   function acknowledgeCurrentNudge() {
     var nudge = currentlyDisplayedNudge;
     if (!nudge) return;
@@ -724,26 +867,37 @@
       .catch(function () {})
       .finally(function () {
         if (ackBtn) ackBtn.disabled = false;
-        if (window.jQuery && document.getElementById('supervisorNudgeModal')) {
-          window.jQuery('#supervisorNudgeModal').modal('hide');
+        dismissNudgeLocally(nudge.id);
+        if (monitorChannel) {
+          try {
+            monitorChannel.postMessage({ type: 'NUDGE_ACKED', nudge_id: nudge.id });
+          } catch (e) {}
         }
-        currentlyDisplayedNudge = null;
-        window.setTimeout(showNextQueuedNudge, 350);
       });
   }
 
-  function sendWebPresenceHeartbeat() {
-    var idleSec = Math.max(0, Math.floor((Date.now() - lastInteractionAtMs) / 1000));
-    if (document.hidden && idleSec < 120) {
-      // Keep accurate tab inactivity if clerk switched away
-      idleSec = Math.max(idleSec, Math.floor((Date.now() - lastInteractionAtMs) / 1000));
-    }
-    var subId = detectCurrentSubmissionId();
+  function maybeLeaderHeartbeatTick(forceNow) {
     var dwellInput = document.getElementById('clientDwellSecondsInput');
     if (dwellInput) {
       dwellInput.value = String(Math.max(0, Math.round((Date.now() - pageOpenedAtMs) / 1000)));
     }
 
+    broadcastMyTabState();
+
+    if (!tryAcquireOrRenewLeadership()) {
+      return;
+    }
+
+    var tabs = collectAllBrowserTabs();
+    var anyVisible = tabs.some(function (t) { return Boolean(t.visible); });
+    var minIntervalMs = anyVisible ? 19000 : 58000;
+    var now = Date.now();
+    if (!forceNow && (now - lastLeaderSendMs) < minIntervalMs) {
+      return;
+    }
+    lastLeaderSendMs = now;
+
+    var primary = tabs[0] || buildLocalTabDescriptor();
     fetch('/api/monitoring/web-heartbeat/', {
       method: 'POST',
       credentials: 'same-origin',
@@ -753,26 +907,69 @@
         'X-CSRFToken': csrfToken
       },
       body: JSON.stringify({
-        page_path: window.location.pathname || '/',
-        page_label: (document.title || '').slice(0, 140),
-        submission_id: subId,
-        idle_seconds: idleSec
+        leader_tab_id: myTabId,
+        page_kind: primary.page_kind,
+        page_path: primary.page_path,
+        page_label: primary.page_label,
+        submission_id: primary.submission_id,
+        form_id: primary.form_id,
+        idle_seconds: primary.idle_seconds,
+        tabs: tabs
       })
     })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
         if (!data || data.status !== 'ok') return;
-        updateCollisionBanner(data.other_viewers || []);
-        enqueuePendingNudges(data.pending_nudges || []);
+        applyServerHeartbeatNotices(data);
+        if (monitorChannel) {
+          try {
+            monitorChannel.postMessage({
+              type: 'SERVER_NOTICE',
+              collisions_by_submission: data.collisions_by_submission || {},
+              pending_nudges: data.pending_nudges || []
+            });
+          } catch (e) {}
+        }
       })
       .catch(function () {});
   }
 
   function initLiveClerkPresenceAndNudges() {
+    if (monitorChannel) {
+      monitorChannel.onmessage = function (ev) {
+        var msg = ev.data || {};
+        if (msg.type === 'TAB_STATE' && msg.tab && msg.tab.tab_id) {
+          msg.tab.local_ts = Date.now();
+          peerTabsMap[msg.tab.tab_id] = msg.tab;
+        } else if (msg.type === 'TAB_CLOSE' && msg.tab_id) {
+          delete peerTabsMap[msg.tab_id];
+        } else if (msg.type === 'SERVER_NOTICE') {
+          applyServerHeartbeatNotices(msg);
+        } else if (msg.type === 'NUDGE_ACKED' && msg.nudge_id) {
+          dismissNudgeLocally(msg.nudge_id);
+        }
+      };
+    }
+
     var markActive = function () { lastInteractionAtMs = Date.now(); };
-    ['mousemove', 'keydown', 'mousedown', 'scroll', 'touchstart', 'focus'].forEach(function (evName) {
+    ['mousemove', 'keydown', 'mousedown', 'scroll', 'touchstart'].forEach(function (evName) {
       window.addEventListener(evName, markActive, { passive: true });
     });
+
+    window.addEventListener('focus', function () {
+      lastInteractionAtMs = Date.now();
+      broadcastMyTabState();
+    }, { passive: true });
+
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) {
+        lastInteractionAtMs = Date.now();
+      }
+      broadcastMyTabState();
+    });
+
+    window.addEventListener('pagehide', releaseLeadershipIfMine);
+    window.addEventListener('beforeunload', releaseLeadershipIfMine);
 
     document.addEventListener('submit', function () {
       var dwellInput = document.getElementById('clientDwellSecondsInput');
@@ -786,9 +983,14 @@
       ackBtn.addEventListener('click', acknowledgeCurrentNudge);
     }
 
-    sendWebPresenceHeartbeat();
+    broadcastMyTabState();
+    window.setTimeout(function () { maybeLeaderHeartbeatTick(true); }, 250);
+
+    if (!tabBroadcastTimer) {
+      tabBroadcastTimer = window.setInterval(broadcastMyTabState, 6000);
+    }
     if (!heartbeatTimer) {
-      heartbeatTimer = window.setInterval(sendWebPresenceHeartbeat, 20000);
+      heartbeatTimer = window.setInterval(function () { maybeLeaderHeartbeatTick(false); }, 10000);
     }
   }
 
