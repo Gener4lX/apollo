@@ -812,6 +812,18 @@ def submission_edit(submission_id):
                     db.session.commit()
                     update_submission_version(submission)
 
+                    from apollo.calls.monitoring import log_clerk_activity, parse_client_dwell_seconds
+
+                    obs_tag = f" (Observer {submission.participant.participant_id})" if submission.participant else ""
+                    log_clerk_activity(
+                        current_user._get_current_object(),
+                        action_type="SUBMISSION_EDITED",
+                        summary=f"Updated Incident #{submission.id}{obs_tag}",
+                        submission_id=submission.id,
+                        dwell_seconds=parse_client_dwell_seconds(request.form),
+                        details={"form_type": "INCIDENT", "incident_status": str(new_incident_status or "")},
+                    )
+
                 if request.form.get("next"):
                     return redirect(
                         autils.safe_next_url(
@@ -948,10 +960,29 @@ def submission_edit(submission_id):
                         if extra_data:
                             update_params["extra_data"] = extra_data
 
+                        was_master_verified = str(master_submission.verification_status or "") == "4"
+                        was_master_quarantined = bool(str(master_submission.quarantine_status or ""))
+
                         services.submissions.find(id=master_submission.id).update(
                             update_params, synchronize_session=False
                         )
                         db.session.commit()
+
+                        from apollo.calls.monitoring import log_clerk_activity, parse_client_dwell_seconds
+
+                        m_action = "MASTER_EDITED"
+                        if new_verification_status == "4" and not was_master_verified:
+                            m_action = "SUBMISSION_VERIFIED"
+                        elif new_quarantine_status and not was_master_quarantined:
+                            m_action = "SUBMISSION_QUARANTINED"
+                        log_clerk_activity(
+                            current_user._get_current_object(),
+                            action_type=m_action,
+                            summary=f"{m_action.replace('_', ' ').title()} #{master_submission.id}",
+                            submission_id=submission.id,
+                            dwell_seconds=parse_client_dwell_seconds(request.form),
+                            details={"master_submission_id": master_submission.id, "selection": "ps"},
+                        )
 
                 else:
                     no_error = False
@@ -1075,6 +1106,9 @@ def submission_edit(submission_id):
                         if extra_data:
                             update_params["extra_data"] = extra_data
 
+                        was_obs_verified = str(submission.verification_status or "") == "4"
+                        was_obs_quarantined = bool(str(submission.quarantine_status or ""))
+
                         services.submissions.find(id=submission.id).update(update_params)
 
                         submission.update_related(data)
@@ -1087,6 +1121,30 @@ def submission_edit(submission_id):
 
                         db.session.commit()
                         update_submission_version(submission)
+
+                        from apollo.calls.monitoring import log_clerk_activity, parse_client_dwell_seconds
+
+                        obs_action = "SUBMISSION_EDITED"
+                        obs_verb = "Updated"
+                        if new_verification_status == "4" and not was_obs_verified:
+                            obs_action = "SUBMISSION_VERIFIED"
+                            obs_verb = "Verified"
+                        elif new_quarantine_status and not was_obs_quarantined:
+                            obs_action = "SUBMISSION_QUARANTINED"
+                            obs_verb = "Quarantined"
+                        obs_tag = f" (Observer {submission.participant.participant_id})" if submission.participant else ""
+                        log_clerk_activity(
+                            current_user._get_current_object(),
+                            action_type=obs_action,
+                            summary=f"{obs_verb} Submission #{submission.id}{obs_tag}",
+                            submission_id=submission.id,
+                            dwell_seconds=parse_client_dwell_seconds(request.form),
+                            details={
+                                "changed_fields_count": len(changed_fields),
+                                "verification_status": str(new_verification_status or ""),
+                                "quarantine_status": str(new_quarantine_status or ""),
+                            },
+                        )
                 else:
                     no_error = False
 
@@ -1136,6 +1194,15 @@ def comment_create_view():
     )
 
     saved_comment.save()
+
+    from apollo.calls.monitoring import log_clerk_activity
+
+    log_clerk_activity(
+        current_user._get_current_object(),
+        action_type="COMMENT_ADDED",
+        summary=f"Added comment on Submission #{submission.id}",
+        submission_id=submission.id,
+    )
 
     return jsonify(
         comment=saved_comment.comment, date=mkunixtimestamp(saved_comment.submit_date), user=saved_comment.user.email

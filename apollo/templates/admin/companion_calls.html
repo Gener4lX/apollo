@@ -25,9 +25,14 @@
     <h4 class="mb-0"><i class="fa fa-phone-square text-primary mr-2"></i>{{ _('Paired Clerks & Call Recordings (Incoming & Outgoing)') }}</h4>
     <small class="text-muted">{{ _('Monitor active clerk companion phones, track incoming & outgoing observer calls, and listen to or download call recordings.') }}</small>
   </div>
-  <a href="{{ url_for('companioncalls.index') }}" class="btn btn-sm btn-outline-secondary mt-2 mt-md-0">
-    <i class="fa fa-refresh mr-1"></i>{{ _('Refresh') }}
-  </a>
+  <div>
+    <a href="{{ url_for('clerkmonitor.index') }}" class="btn btn-sm btn-primary mr-2 mt-2 mt-md-0">
+      <i class="fa fa-tachometer mr-1"></i>{{ _('Live Clerk Monitor') }}
+    </a>
+    <a href="{{ url_for('companioncalls.index') }}" class="btn btn-sm btn-outline-secondary mt-2 mt-md-0">
+      <i class="fa fa-refresh mr-1"></i>{{ _('Refresh') }}
+    </a>
+  </div>
 </div>
 
 <!-- KPI Summary Row -->

@@ -1,0 +1,894 @@
+{% extends 'admin/base.html' %}
+
+{% block head_css %}
+{{ super() }}
+<style>
+  .mon-kpi-card {
+    border-left: 4px solid #007bff;
+  }
+  .mon-kpi-card.kpi-green {
+    border-left-color: #28a745;
+  }
+  .mon-kpi-card.kpi-teal {
+    border-left-color: #17a2b8;
+  }
+  .mon-kpi-card.kpi-danger {
+    border-left-color: #dc3545;
+  }
+  .live-pulse-dot {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background-color: #28a745;
+    box-shadow: 0 0 0 rgba(40, 167, 69, 0.6);
+    animation: monPulse 2s infinite;
+  }
+  @keyframes monPulse {
+    0% { box-shadow: 0 0 0 0 rgba(40, 167, 69, 0.6); }
+    70% { box-shadow: 0 0 0 7px rgba(40, 167, 69, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(40, 167, 69, 0); }
+  }
+  .alert-filter-pill {
+    cursor: pointer;
+    user-select: none;
+    margin-right: 6px;
+    margin-bottom: 6px;
+  }
+  .alert-filter-pill.active-pill {
+    box-shadow: 0 0 0 2px #212529;
+  }
+  .timeline-audio {
+    height: 32px;
+    max-width: 250px;
+  }
+  .clerk-row-alert {
+    background-color: #fffdf5;
+  }
+  .clerk-row-oncall {
+    background-color: #f0fdf4;
+  }
+</style>
+{% endblock %}
+
+{% block body %}
+<div class="d-flex justify-content-between align-items-center flex-wrap mb-3">
+  <div>
+    <h4 class="mb-0">
+      <i class="fa fa-tachometer text-primary mr-2"></i>{{ _('Live Data Clerk Command & Monitoring') }}
+    </h4>
+    <small class="text-muted">
+      <span class="live-pulse-dot mr-1" id="livePulseDot"></span>
+      <span id="liveLastUpdatedText">{{ _('Live tracking active') }}</span>
+      &middot; {{ _('Real-time web presence, active submission, phone call state, battery/folder health & SLA alerts.') }}
+    </small>
+  </div>
+  <div class="d-flex align-items-center flex-wrap mt-2 mt-md-0">
+    <button type="button" class="btn btn-sm btn-warning font-weight-bold mr-2" id="openBroadcastModalBtn">
+      <i class="fa fa-bullhorn mr-1"></i>{{ _('Broadcast Notice') }}
+    </button>
+    <a href="{{ url_for('companioncalls.index') }}" class="btn btn-sm btn-outline-primary mr-2">
+      <i class="fa fa-phone-square mr-1"></i>{{ _('Call Recordings Log') }}
+    </a>
+    <button type="button" class="btn btn-sm btn-outline-success mr-2" id="toggleAutoRefreshBtn" data-paused="0">
+      <i class="fa fa-play mr-1"></i><span>{{ _('Auto: 10s') }}</span>
+    </button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" id="manualRefreshBtn">
+      <i class="fa fa-refresh mr-1"></i>{{ _('Refresh') }}
+    </button>
+  </div>
+</div>
+
+<div id="monitorFeedbackAlert" class="alert d-none py-2 mb-3" role="alert"></div>
+
+<!-- Top KPI Cards -->
+<div class="row mb-3">
+  <div class="col-md-3 mb-2">
+    <div class="card shadow-sm mon-kpi-card kpi-green h-100">
+      <div class="card-body py-2 px-3">
+        <div class="text-muted small text-uppercase font-weight-bold">{{ _('Live Clerk Presence') }}</div>
+        <div class="h3 mb-0 font-weight-bold" id="kpiOnlineClerks">{{ snapshot.kpis.online_clerks }}</div>
+        <div class="small text-muted">
+          <span class="text-success font-weight-bold" id="kpiActiveClerks">{{ snapshot.kpis.active_clerks }}</span> {{ _('active') }}
+          &middot;
+          <span class="text-warning font-weight-bold" id="kpiIdleClerks">{{ snapshot.kpis.idle_clerks }}</span> {{ _('idle') }}
+          &middot;
+          <span id="kpiTotalClerks">{{ snapshot.kpis.total_clerks }}</span> {{ _('total') }}
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-3 mb-2">
+    <div class="card shadow-sm mon-kpi-card kpi-teal h-100">
+      <div class="card-body py-2 px-3">
+        <div class="text-muted small text-uppercase font-weight-bold">{{ _('Live Phone Lines') }}</div>
+        <div class="h3 mb-0 font-weight-bold text-info" id="kpiOnCallNow">{{ snapshot.kpis.on_call_now }}</div>
+        <div class="small text-muted">
+          {{ _('on call right now') }} &middot;
+          <span class="text-dark font-weight-bold" id="kpiPhonesReady">{{ snapshot.kpis.paired_phones_ready }}</span> {{ _('phones online') }}
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-3 mb-2">
+    <div class="card shadow-sm mon-kpi-card h-100">
+      <div class="card-body py-2 px-3">
+        <div class="text-muted small text-uppercase font-weight-bold">{{ _('Window Throughput') }}</div>
+        <div class="h3 mb-0 font-weight-bold" id="kpiVerifiedWindow">{{ snapshot.kpis.verified_in_window }}</div>
+        <div class="small text-muted">
+          {{ _('verified') }} &middot;
+          <span class="font-weight-bold text-primary" id="kpiCallsWindow">{{ snapshot.kpis.calls_in_window }}</span> {{ _('calls') }}
+          &middot;
+          <span class="font-weight-bold text-danger" id="kpiMissedWindow">{{ snapshot.kpis.missed_calls_in_window }}</span> {{ _('missed') }}
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-3 mb-2">
+    <div class="card shadow-sm mon-kpi-card kpi-danger h-100">
+      <div class="card-body py-2 px-3">
+        <div class="text-muted small text-uppercase font-weight-bold">{{ _('Supervisor Alerts') }}</div>
+        <div class="h3 mb-0 font-weight-bold text-danger" id="kpiAlertClerks">{{ snapshot.kpis.clerks_with_alerts }}</div>
+        <div class="small text-muted">{{ _('clerks flagged for attention') }}</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Filterable Anomaly Alert Pills -->
+<div class="mb-3 d-flex flex-wrap align-items-center" id="alertPillsBar">
+  <span class="small font-weight-bold text-muted mr-2 mb-1">{{ _('Quick Alert Filter:') }}</span>
+  <span class="badge badge-pill badge-secondary py-1 px-2 alert-filter-pill" data-alert="">
+    {{ _('All Clerks') }}
+  </span>
+  <span class="badge badge-pill badge-dark py-1 px-2 alert-filter-pill" data-alert="ANY">
+    {{ _('Any Alert') }} (<span id="pillCountANY">{{ snapshot.kpis.clerks_with_alerts }}</span>)
+  </span>
+  <span class="badge badge-pill badge-danger py-1 px-2 alert-filter-pill" data-alert="HIGH_MISSED_CALLS">
+    {{ _('High Missed Calls') }} (<span id="pillCountHIGH_MISSED_CALLS">{{ snapshot.alert_counts.HIGH_MISSED_CALLS }}</span>)
+  </span>
+  <span class="badge badge-pill badge-danger py-1 px-2 alert-filter-pill" data-alert="MISSING_CALL_AUDIO">
+    {{ _('Missing Audio') }} (<span id="pillCountMISSING_CALL_AUDIO">{{ snapshot.alert_counts.MISSING_CALL_AUDIO }}</span>)
+  </span>
+  <span class="badge badge-pill badge-warning py-1 px-2 alert-filter-pill" data-alert="RUBBER_STAMPING">
+    {{ _('Fast Verify / Short Calls') }} (<span id="pillCountRUBBER_STAMPING">{{ snapshot.alert_counts.RUBBER_STAMPING }}</span>)
+  </span>
+  <span class="badge badge-pill badge-warning py-1 px-2 alert-filter-pill" data-alert="WORKING_UNPAIRED">
+    {{ _('Working Unpaired') }} (<span id="pillCountWORKING_UNPAIRED">{{ snapshot.alert_counts.WORKING_UNPAIRED }}</span>)
+  </span>
+  <span class="badge badge-pill badge-danger py-1 px-2 alert-filter-pill" data-alert="PHONE_HEALTH_ISSUE">
+    {{ _('Phone Health / Setup') }} (<span id="pillCountPHONE_HEALTH_ISSUE">{{ snapshot.alert_counts.PHONE_HEALTH_ISSUE }}</span>)
+  </span>
+  <span class="badge badge-pill badge-secondary py-1 px-2 alert-filter-pill" data-alert="EXTENDED_IDLE">
+    {{ _('Extended Idle') }} (<span id="pillCountEXTENDED_IDLE">{{ snapshot.alert_counts.EXTENDED_IDLE }}</span>)
+  </span>
+</div>
+
+<!-- Controls & Search Bar -->
+<div class="card shadow-sm mb-3">
+  <div class="card-body py-2 px-3 bg-light">
+    <form id="monitorFilterForm" class="form-row align-items-end" onsubmit="return false;">
+      <div class="col-md-3 mb-2 mb-md-0">
+        <label class="small font-weight-bold text-muted mb-1">{{ _('Metrics Window') }}</label>
+        <select id="filterWindowSelect" class="form-control form-control-sm">
+          <option value="1h" {% if selected_window == '1h' %}selected{% endif %}>{{ _('Last 1 Hour') }}</option>
+          <option value="today" {% if selected_window == 'today' %}selected{% endif %}>{{ _('Today (Current Shift)') }}</option>
+          <option value="24h" {% if selected_window == '24h' %}selected{% endif %}>{{ _('Last 24 Hours') }}</option>
+          <option value="all" {% if selected_window == 'all' %}selected{% endif %}>{{ _('All Time') }}</option>
+        </select>
+      </div>
+      <div class="col-md-3 mb-2 mb-md-0">
+        <label class="small font-weight-bold text-muted mb-1">{{ _('Presence / Line Status') }}</label>
+        <select id="filterPresenceSelect" class="form-control form-control-sm">
+          <option value="" {% if not selected_presence %}selected{% endif %}>{{ _('All Clerks') }}</option>
+          <option value="ONLINE" {% if selected_presence == 'ONLINE' %}selected{% endif %}>{{ _('Online Now (Active + Idle)') }}</option>
+          <option value="ON_CALL" {% if selected_presence == 'ON_CALL' %}selected{% endif %}>{{ _('On Call / Ringing Right Now') }}</option>
+          <option value="ACTIVE" {% if selected_presence == 'ACTIVE' %}selected{% endif %}>{{ _('Active on Web') }}</option>
+          <option value="IDLE" {% if selected_presence == 'IDLE' %}selected{% endif %}>{{ _('Idle on Web') }}</option>
+          <option value="OFFLINE" {% if selected_presence == 'OFFLINE' %}selected{% endif %}>{{ _('Offline') }}</option>
+        </select>
+      </div>
+      <div class="col-md-4 mb-2 mb-md-0">
+        <label class="small font-weight-bold text-muted mb-1">{{ _('Search Clerk / Device / Submission #') }}</label>
+        <input type="text" id="filterSearchInput" value="{{ search_q }}" class="form-control form-control-sm" placeholder="{{ _('Name, email, phone model, #submission...') }}">
+      </div>
+      <div class="col-md-2 d-flex">
+        <button type="button" class="btn btn-sm btn-outline-secondary btn-block" id="resetFiltersBtn">
+          {{ _('Reset Filters') }}
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Live Clerks Table -->
+<div class="card shadow-sm">
+  <div class="table-responsive">
+    <table class="table table-hover table-sm mb-0">
+      <thead class="thead-light">
+        <tr>
+          <th>{{ _('Clerk & Web Presence') }}</th>
+          <th>{{ _('Current Screen / Submission') }}</th>
+          <th>{{ _('Companion Phone & Health') }}</th>
+          <th class="text-center">{{ _('Submissions') }}</th>
+          <th class="text-center">{{ _('Calls & SLA') }}</th>
+          <th>{{ _('Alerts') }}</th>
+          <th class="text-right" style="min-width: 145px;">{{ _('Actions') }}</th>
+        </tr>
+      </thead>
+      <tbody id="liveClerksTableBody">
+        <tr>
+          <td colspan="7" class="text-center text-muted py-4">{{ _('Loading live clerk telemetry...') }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Click-to-Inspect Clerk Timeline Modal -->
+<div class="modal fade" id="inspectClerkModal" tabindex="-1" role="dialog" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable" role="document">
+    <div class="modal-content">
+      <div class="modal-header bg-light">
+        <div>
+          <h5 class="modal-title mb-0" id="inspectClerkTitle">{{ _('Clerk Live Activity Timeline') }}</h5>
+          <small class="text-muted" id="inspectClerkSubtitle"></small>
+        </div>
+        <button type="button" class="close" data-dismiss="modal" aria-label="{{ _('Close') }}">
+          <span aria-hidden="true">&times;</span>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="inspectDeviceDiagnostics" class="mb-3"></div>
+        <h6 class="font-weight-bold border-bottom pb-1 mb-2">
+          <i class="fa fa-history mr-1 text-primary"></i>{{ _('Chronological Calls, Recordings & Submission Actions') }}
+        </h6>
+        <div id="inspectTimelineList"></div>
+      </div>
+      <div class="modal-footer justify-content-between">
+        <div id="inspectFooterLeft"></div>
+        <button type="button" class="btn btn-secondary btn-sm" data-dismiss="modal">{{ _('Close') }}</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Send Supervisor Nudge / Broadcast Modal -->
+<div class="modal fade" id="sendNudgeModal" tabindex="-1" role="dialog" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered" role="document">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">
+          <i class="fa fa-bullhorn text-warning mr-2"></i><span id="nudgeModalHeading">{{ _('Send Supervisor Notice') }}</span>
+        </h5>
+        <button type="button" class="close" data-dismiss="modal" aria-label="{{ _('Close') }}">
+          <span aria-hidden="true">&times;</span>
+        </button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="nudgeTargetMode" value="single">
+        <input type="hidden" id="nudgeRecipientId" value="">
+
+        <div class="form-group mb-2" id="nudgeBroadcastScopeGroup">
+          <label class="small font-weight-bold">{{ _('Target Audience') }}</label>
+          <select id="nudgeBroadcastScopeSelect" class="form-control form-control-sm">
+            <option value="online">{{ _('All Currently Online Clerks (Web or Paired Phone)') }}</option>
+            <option value="all">{{ _('All Active Clerk Accounts in Deployment') }}</option>
+          </select>
+        </div>
+
+        <div class="form-group mb-2">
+          <label class="small font-weight-bold">{{ _('Quick Preset Templates') }}</label>
+          <select id="nudgePresetSelect" class="form-control form-control-sm">
+            <option value="">{{ _('-- Choose a quick preset or type custom message --') }}</option>
+            <option value="RECORDER">{{ _('Re-enable Native Auto Call Recording / Check Folder') }}</option>
+            <option value="MISSED">{{ _('Missed Incoming Observer Calls — Please Answer Promptly') }}</option>
+            <option value="PAIR">{{ _('Pair Your Companion Android Phone Before Verifying') }}</option>
+            <option value="BATTERY">{{ _('Low Companion Phone Battery — Please Plug In Charger') }}</option>
+            <option value="VERIFY_PACE">{{ _('Review All Checklist Fields Carefully Before Marking Verified') }}</option>
+          </select>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group col-md-5 mb-2">
+            <label class="small font-weight-bold">{{ _('Severity') }}</label>
+            <select id="nudgeSeveritySelect" class="form-control form-control-sm">
+              <option value="INFO">{{ _('Info (Blue)') }}</option>
+              <option value="WARNING" selected>{{ _('Warning (Amber)') }}</option>
+              <option value="URGENT">{{ _('Urgent (Red)') }}</option>
+            </select>
+          </div>
+          <div class="form-group col-md-7 mb-2">
+            <label class="small font-weight-bold">{{ _('Title') }}</label>
+            <input type="text" id="nudgeTitleInput" class="form-control form-control-sm" maxlength="120" value="Supervisor Notice">
+          </div>
+        </div>
+
+        <div class="form-group mb-2">
+          <label class="small font-weight-bold">{{ _('Message') }}</label>
+          <textarea id="nudgeMessageInput" class="form-control form-control-sm" rows="3" maxlength="1000" placeholder="{{ _('Type clear instructions for the clerk...') }}"></textarea>
+        </div>
+
+        <div class="custom-control custom-checkbox mt-2">
+          <input type="checkbox" class="custom-control-input" id="nudgeSendToPhoneCheck" checked>
+          <label class="custom-control-label small" for="nudgeSendToPhoneCheck">
+            {{ _('Also send high-priority push notification to paired Android phone') }}
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-sm btn-secondary" data-dismiss="modal">{{ _('Cancel') }}</button>
+        <button type="button" class="btn btn-sm btn-warning font-weight-bold" id="confirmSendNudgeBtn">
+          <i class="fa fa-paper-plane mr-1"></i>{{ _('Send Notice Now') }}
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block tail_js %}
+{{ super() }}
+<script type="text/javascript">
+(function () {
+  var initialSnapshot = {{ snapshot|tojson }};
+  var currentAlertFilter = {{ selected_alert|tojson }};
+  var liveFeedUrl = "{{ url_for('clerkmonitor.live_feed') }}";
+  var sendNudgeUrl = "{{ url_for('clerkmonitor.send_nudge') }}";
+  var autoRefreshTimer = null;
+  var isPaused = false;
+  var searchDebounce = null;
+
+  var PRESETS = {
+    RECORDER: {
+      severity: 'URGENT',
+      title: 'Check Call Auto-Recording Setup',
+      message: 'Your recent completed calls are missing audio recordings. Please verify auto-call recording is enabled in your phone dialer and your Call Recordings folder is selected in Apollo Companion.'
+    },
+    MISSED: {
+      severity: 'URGENT',
+      title: 'Missed Incoming Observer Calls',
+      message: 'You have missed incoming calls on your paired companion phone. Please keep your phone unmuted and answer observer callbacks promptly.'
+    },
+    PAIR: {
+      severity: 'WARNING',
+      title: 'Pair Your Companion Phone',
+      message: 'You are currently working in Apollo without a paired Companion Android Phone. Click "Pair Phone" in the top bar and scan the QR code now.'
+    },
+    BATTERY: {
+      severity: 'WARNING',
+      title: 'Low Companion Phone Battery',
+      message: 'Your paired companion phone battery is below 15%. Please connect it to a charger immediately so observer calls are not interrupted.'
+    },
+    VERIFY_PACE: {
+      severity: 'WARNING',
+      title: 'Careful Verification Reminder',
+      message: 'Please review every checklist answer and QA flag carefully (and call the observer when needed) before marking a submission Verified.'
+    }
+  };
+
+  function esc(val) {
+    var d = document.createElement('div');
+    d.textContent = val == null ? '' : String(val);
+    return d.innerHTML;
+  }
+
+  function formatAgo(sec) {
+    if (sec == null) return 'Never';
+    var s = Number(sec);
+    if (s < 60) return s + 's ago';
+    var m = Math.floor(s / 60);
+    if (m < 60) return m + 'm ago';
+    var h = Math.floor(m / 60);
+    if (h < 24) return h + 'h ' + (m % 60) + 'm ago';
+    return Math.floor(h / 24) + 'd ago';
+  }
+
+  function renderWebStatusBadge(c) {
+    if (c.web_status === 'ACTIVE') {
+      return '<span class="badge badge-success"><i class="fa fa-circle mr-1"></i>Active</span>';
+    }
+    if (c.web_status === 'IDLE') {
+      return '<span class="badge badge-warning"><i class="fa fa-clock-o mr-1"></i>Idle ' + esc(c.idle_minutes) + 'm</span>';
+    }
+    return '<span class="badge badge-secondary">Offline</span>';
+  }
+
+  function renderPhoneStateCol(c) {
+    if (!c.is_paired) {
+      return '<span class="badge badge-light border text-muted"><i class="fa fa-unlink mr-1"></i>Unpaired</span>';
+    }
+    var stateBadge = '';
+    if (c.phone_call_state === 'ON_CALL') {
+      var dirArrow = c.active_call_direction === 'INCOMING' ? '&swarr;' : '&nearr;';
+      stateBadge = '<span class="badge badge-success"><i class="fa fa-phone mr-1"></i>On Call ' + dirArrow + ' ' +
+        esc(c.active_call_elapsed) + (c.active_call_phone ? ' (' + esc(c.active_call_phone) + ')' : '') + '</span>';
+    } else if (c.phone_call_state === 'RINGING_INCOMING') {
+      stateBadge = '<span class="badge badge-info"><i class="fa fa-bell mr-1"></i>Ringing ' +
+        (c.active_call_phone ? '(' + esc(c.active_call_phone) + ')' : '') + '</span>';
+    } else if (c.phone_call_state === 'DIALING_OUTGOING') {
+      stateBadge = '<span class="badge badge-primary"><i class="fa fa-phone mr-1"></i>Dialing ' +
+        (c.active_call_phone ? '(' + esc(c.active_call_phone) + ')' : '') + '</span>';
+    } else if (c.phone_online) {
+      stateBadge = '<span class="badge badge-light border text-success"><i class="fa fa-check-circle mr-1"></i>Phone Ready</span>';
+    } else {
+      stateBadge = '<span class="badge badge-light border text-warning"><i class="fa fa-exclamation-circle mr-1"></i>Phone Offline</span>';
+    }
+
+    var metaParts = ['<span class="font-weight-bold">' + esc(c.device_name) + '</span>'];
+    if (c.battery_percent != null) {
+      var batClass = (c.battery_percent < 15 && !c.is_charging) ? 'text-danger font-weight-bold' : (c.battery_percent < 25 ? 'text-warning' : 'text-muted');
+      var bolt = c.is_charging ? '<i class="fa fa-bolt text-warning ml-1"></i>' : '';
+      metaParts.push('<span class="' + batClass + '"><i class="fa fa-battery-half mr-1"></i>' + esc(c.battery_percent) + '%' + bolt + '</span>');
+    }
+    if (c.network_type && c.network_type !== 'UNKNOWN') {
+      metaParts.push('<span class="text-muted">' + esc(c.network_type) + '</span>');
+    }
+    if (c.pending_upload_count > 0) {
+      metaParts.push('<span class="badge badge-warning">' + esc(c.pending_upload_count) + ' queued</span>');
+    }
+
+    var integrityHtml = '';
+    if (c.recordings_folder_ok === false) {
+      integrityHtml += '<div class="small text-danger"><i class="fa fa-folder-open mr-1"></i>Folder unbound/unreadable</div>';
+    } else if (c.permissions_ok === false) {
+      integrityHtml += '<div class="small text-danger"><i class="fa fa-shield mr-1"></i>Missing permissions</div>';
+    }
+
+    return '<div>' + stateBadge + '</div>' +
+      '<div class="small mt-1">' + metaParts.join(' &middot; ') + '</div>' +
+      integrityHtml;
+  }
+
+  function renderCurrentScreenCol(c) {
+    if (c.web_status === 'OFFLINE') {
+      return '<span class="small text-muted">Last action: ' + esc(formatAgo(c.last_action_ago_sec)) + '</span>';
+    }
+    if (c.active_submission) {
+      var sub = c.active_submission;
+      var locLine = sub.location_name ? '<div class="small text-muted">' + esc(sub.location_name) + '</div>' : '';
+      return '<div><a href="' + esc(sub.url) + '" target="_blank" class="font-weight-bold">' +
+        esc(sub.short_label) + '</a> <span class="badge badge-light border text-monospace">' +
+        esc(c.submission_dwell_formatted) + '</span></div>' + locLine;
+    }
+    if (c.page_path) {
+      return '<div class="small text-monospace text-truncate" style="max-width: 220px;" title="' + esc(c.page_label || c.page_path) + '">' +
+        esc(c.page_path) + '</div>';
+    }
+    return '<span class="small text-muted">Browsing Apollo</span>';
+  }
+
+  function renderAlertsCol(c) {
+    if (!c.anomalies || c.anomalies.length === 0) {
+      return '<span class="text-muted small">&mdash;</span>';
+    }
+    return c.anomalies.map(function (a) {
+      var cls = a.severity === 'danger' ? 'badge-danger' : 'badge-warning';
+      return '<div class="mb-1"><span class="badge ' + cls + '" title="' + esc(a.detail) + '">' +
+        '<i class="fa fa-exclamation-triangle mr-1"></i>' + esc(a.label) + '</span></div>';
+    }).join('');
+  }
+
+  function renderSnapshot(snap) {
+    if (!snap || !snap.kpis) return;
+    document.getElementById('kpiOnlineClerks').textContent = snap.kpis.online_clerks;
+    document.getElementById('kpiActiveClerks').textContent = snap.kpis.active_clerks;
+    document.getElementById('kpiIdleClerks').textContent = snap.kpis.idle_clerks;
+    document.getElementById('kpiTotalClerks').textContent = snap.kpis.total_clerks;
+    document.getElementById('kpiOnCallNow').textContent = snap.kpis.on_call_now;
+    document.getElementById('kpiPhonesReady').textContent = snap.kpis.paired_phones_ready;
+    document.getElementById('kpiVerifiedWindow').textContent = snap.kpis.verified_in_window;
+    document.getElementById('kpiCallsWindow').textContent = snap.kpis.calls_in_window;
+    document.getElementById('kpiMissedWindow').textContent = snap.kpis.missed_calls_in_window;
+    document.getElementById('kpiAlertClerks').textContent = snap.kpis.clerks_with_alerts;
+
+    document.getElementById('pillCountANY').textContent = snap.kpis.clerks_with_alerts;
+    var ac = snap.alert_counts || {};
+    ['HIGH_MISSED_CALLS', 'MISSING_CALL_AUDIO', 'RUBBER_STAMPING', 'WORKING_UNPAIRED', 'PHONE_HEALTH_ISSUE', 'EXTENDED_IDLE'].forEach(function (code) {
+      var el = document.getElementById('pillCount' + code);
+      if (el) el.textContent = ac[code] || 0;
+    });
+
+    document.querySelectorAll('.alert-filter-pill').forEach(function (pill) {
+      if ((pill.getAttribute('data-alert') || '') === currentAlertFilter) {
+        pill.classList.add('active-pill');
+      } else {
+        pill.classList.remove('active-pill');
+      }
+    });
+
+    var tbody = document.getElementById('liveClerksTableBody');
+    var clerks = snap.clerks || [];
+    if (clerks.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-4">No clerks match the current filter criteria.</td></tr>';
+      return;
+    }
+
+    var rowsHtml = '';
+    clerks.forEach(function (c) {
+      var rowCls = '';
+      if (c.phone_call_state === 'ON_CALL' || c.phone_call_state === 'RINGING_INCOMING') {
+        rowCls = 'clerk-row-oncall';
+      } else if (c.anomalies && c.anomalies.length > 0) {
+        rowCls = 'clerk-row-alert';
+      }
+
+      var roleBadge = c.is_admin ? ' <span class="badge badge-dark">Admin</span>' : '';
+      var pendingNudgeBadge = c.pending_nudges_count > 0
+        ? ' <span class="badge badge-info" title="Unacknowledged notice waiting">' + esc(c.pending_nudges_count) + ' notice</span>'
+        : '';
+
+      var avgDwellTxt = c.avg_dwell_seconds != null ? ('Avg ' + c.avg_dwell_seconds + 's') : '';
+      var subCol = '<div><span class="badge badge-success" title="Verified">' + esc(c.verified_count) + ' verified</span> ' +
+        '<span class="badge badge-light border" title="Total touched">' + esc(c.submissions_touched) + ' edits</span></div>' +
+        '<div class="small text-muted mt-1">' +
+        (c.quarantined_count > 0 ? '<span class="text-danger mr-1">' + esc(c.quarantined_count) + ' quar.</span>' : '') +
+        esc(avgDwellTxt) + '</div>';
+
+      var missedBadge = c.missed_incoming > 0
+        ? '<span class="badge badge-danger ml-1">' + esc(c.missed_incoming) + ' missed</span>'
+        : '<span class="text-muted small ml-1">0 missed</span>';
+
+      var callCol = '<div class="small"><span class="text-primary font-weight-bold" title="Outgoing">&nearr;' + esc(c.outgoing_calls) + '</span> &middot; ' +
+        '<span class="text-info font-weight-bold" title="Incoming answered">&swarr;' + esc(c.incoming_answered) + '</span>' +
+        missedBadge + '</div>' +
+        '<div class="small text-muted text-monospace mt-1">' + esc(c.formatted_talk_time) +
+        (c.completed_calls > 0 ? ' &middot; ' + esc(c.recording_rate_pct) + '% audio' : '') + '</div>';
+
+      rowsHtml += '<tr class="' + rowCls + '">' +
+        '<td class="align-middle">' +
+          '<div class="d-flex align-items-center flex-wrap">' +
+            '<strong class="mr-1">' + esc(c.display_name) + '</strong>' + roleBadge + pendingNudgeBadge +
+          '</div>' +
+          '<div class="small text-muted text-monospace">' + esc(c.email) + '</div>' +
+          '<div class="mt-1">' + renderWebStatusBadge(c) +
+            ' <span class="small text-muted ml-1" title="Active web time today"><i class="fa fa-laptop mr-1"></i>' + esc(c.active_work_today) + '</span>' +
+          '</div>' +
+        '</td>' +
+        '<td class="align-middle">' + renderCurrentScreenCol(c) + '</td>' +
+        '<td class="align-middle">' + renderPhoneStateCol(c) + '</td>' +
+        '<td class="align-middle text-center">' + subCol + '</td>' +
+        '<td class="align-middle text-center">' + callCol + '</td>' +
+        '<td class="align-middle">' + renderAlertsCol(c) + '</td>' +
+        '<td class="align-middle text-right">' +
+          '<button type="button" class="btn btn-sm btn-outline-primary mr-1 js-inspect-clerk"' +
+            ' data-user-id="' + esc(c.user_id) + '" data-user-name="' + esc(c.display_name) + '">' +
+            '<i class="fa fa-search"></i> Inspect</button>' +
+          '<button type="button" class="btn btn-sm btn-outline-warning text-dark js-nudge-clerk"' +
+            ' data-user-id="' + esc(c.user_id) + '" data-user-name="' + esc(c.display_name) + '">' +
+            '<i class="fa fa-bullhorn"></i></button>' +
+        '</td>' +
+      '</tr>';
+    });
+
+    tbody.innerHTML = rowsHtml;
+  }
+
+  function fetchLiveSnapshot() {
+    var params = new URLSearchParams();
+    params.set('window', document.getElementById('filterWindowSelect').value || 'today');
+    params.set('presence', document.getElementById('filterPresenceSelect').value || '');
+    params.set('alert', currentAlertFilter || '');
+    params.set('q', document.getElementById('filterSearchInput').value || '');
+
+    fetch(liveFeedUrl + '?' + params.toString(), {
+      credentials: 'same-origin',
+      headers: { 'Accept': 'application/json' }
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || data.status !== 'ok') return;
+        renderSnapshot(data);
+        var nowStr = new Date().toLocaleTimeString();
+        document.getElementById('liveLastUpdatedText').textContent = 'Updated ' + nowStr;
+      })
+      .catch(function () {});
+  }
+
+  function showMonitorBanner(level, message) {
+    var el = document.getElementById('monitorFeedbackAlert');
+    if (!el) return;
+    el.className = 'alert alert-' + level + ' py-2 mb-3';
+    el.textContent = message;
+    window.setTimeout(function () { el.classList.add('d-none'); }, 6000);
+  }
+
+  function openInspectModal(userId, userName) {
+    document.getElementById('inspectClerkTitle').textContent = userName || ('Clerk #' + userId);
+    document.getElementById('inspectClerkSubtitle').textContent = 'Loading live timeline...';
+    document.getElementById('inspectDeviceDiagnostics').innerHTML = '';
+    document.getElementById('inspectTimelineList').innerHTML = '<div class="text-center py-4 text-muted"><i class="fa fa-spinner fa-spin mr-1"></i>Loading activity &amp; call recordings...</div>';
+    document.getElementById('inspectFooterLeft').innerHTML = '';
+
+    if (window.jQuery) {
+      window.jQuery('#inspectClerkModal').modal('show');
+    }
+
+    fetch('/admin/clerkmonitor/clerk/' + encodeURIComponent(userId) + '/timeline/', {
+      credentials: 'same-origin',
+      headers: { 'Accept': 'application/json' }
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || data.status !== 'ok') {
+          document.getElementById('inspectTimelineList').innerHTML = '<div class="alert alert-danger">Could not load clerk timeline.</div>';
+          return;
+        }
+        var clerk = data.clerk || {};
+        var dev = data.device || {};
+        var tel = dev.telemetry || {};
+
+        document.getElementById('inspectClerkTitle').textContent = clerk.display_name || clerk.email;
+        document.getElementById('inspectClerkSubtitle').textContent = clerk.email + ' · Active web time today: ' + (clerk.active_work_today || '0m');
+
+        var footerBtns = '<button type="button" class="btn btn-sm btn-warning font-weight-bold mr-2 js-nudge-from-inspect"' +
+          ' data-user-id="' + esc(clerk.id) + '" data-user-name="' + esc(clerk.display_name) + '">' +
+          '<i class="fa fa-bullhorn mr-1"></i>Send Notice</button>';
+        if (dev.is_paired && dev.device_id) {
+          footerBtns += '<button type="button" class="btn btn-sm btn-outline-danger js-unpair-from-inspect"' +
+            ' data-device-id="' + esc(dev.device_id) + '" data-device-name="' + esc(dev.device_name) + '">' +
+            '<i class="fa fa-unlink mr-1"></i>Force Unpair Phone</button>';
+        }
+        document.getElementById('inspectFooterLeft').innerHTML = footerBtns;
+
+        if (dev.is_paired) {
+          var missingPerms = (tel.missing_permissions && tel.missing_permissions.length)
+            ? '<div class="small text-danger mt-1">Missing permissions: ' + esc(tel.missing_permissions.join(', ')) + '</div>'
+            : '';
+          document.getElementById('inspectDeviceDiagnostics').innerHTML =
+            '<div class="card bg-light border">' +
+              '<div class="card-body py-2 px-3 small">' +
+                '<div><strong><i class="fa fa-mobile mr-1 text-success"></i>Paired Device:</strong> ' + esc(dev.device_name) +
+                  ' &middot; <strong>State:</strong> ' + esc(tel.phone_call_state || 'READY') +
+                  (tel.battery_percent != null ? ' &middot; <strong>Battery:</strong> ' + esc(tel.battery_percent) + '%' + (tel.is_charging ? ' (Charging)' : '') : '') +
+                  (tel.network_type ? ' &middot; <strong>Network:</strong> ' + esc(tel.network_type) : '') +
+                  ' &middot; <strong>Queued Uploads:</strong> ' + esc(tel.pending_upload_count || 0) +
+                  ' &middot; <strong>Folder Ready:</strong> ' + (tel.recordings_folder_ok === false ? '<span class="text-danger font-weight-bold">No</span>' : '<span class="text-success font-weight-bold">Yes</span>') +
+                '</div>' + missingPerms +
+              '</div>' +
+            '</div>';
+        } else {
+          document.getElementById('inspectDeviceDiagnostics').innerHTML =
+            '<div class="alert alert-secondary py-2 small mb-0"><i class="fa fa-unlink mr-1"></i>No companion Android phone is currently paired to this clerk.</div>';
+        }
+
+        var events = data.events || [];
+        if (events.length === 0) {
+          document.getElementById('inspectTimelineList').innerHTML = '<div class="text-muted small py-3 text-center">No logged calls or workstation actions yet.</div>';
+          return;
+        }
+
+        var listHtml = '<div class="list-group list-group-flush">';
+        events.forEach(function (ev) {
+          var tsText = ev.timestamp ? new Date(ev.timestamp).toLocaleString() : '';
+          if (ev.kind === 'CALL') {
+            var dirBadge = ev.call_direction === 'INCOMING'
+              ? '<span class="badge badge-info mr-1">&swarr; Incoming</span>'
+              : '<span class="badge badge-primary mr-1">&nearr; Outgoing</span>';
+            var stCls = ev.status === 'COMPLETED' ? 'badge-success' : (ev.status === 'MISSED' ? 'badge-danger' : 'badge-warning');
+            var subLink = ev.submission_url
+              ? ' &middot; <a href="' + esc(ev.submission_url) + '" target="_blank">Submission #' + esc(ev.submission_id) + '</a>'
+              : (!ev.is_matched_observer && ev.call_direction === 'INCOMING' ? ' &middot; <span class="badge badge-secondary">Unmatched Caller</span>' : '');
+            var audioHtml = '';
+            if (ev.has_audio && ev.audio_url) {
+              audioHtml = '<div class="d-flex align-items-center mt-2">' +
+                '<audio controls preload="none" class="timeline-audio mr-2" src="' + esc(ev.audio_url) + '"></audio>' +
+                (ev.download_url ? '<a href="' + esc(ev.download_url) + '" class="btn btn-sm btn-outline-secondary" title="Download Recording"><i class="fa fa-download"></i></a>' : '') +
+              '</div>';
+            }
+            listHtml += '<div class="list-group-item px-2 py-2">' +
+              '<div class="d-flex justify-content-between align-items-start">' +
+                '<div>' + dirBadge + '<span class="badge ' + stCls + ' mr-1">' + esc(ev.status) + '</span> ' +
+                  '<strong>' + esc(ev.observer_name) + '</strong> <span class="text-monospace small text-muted">(' + esc(ev.phone_number) + ')</span>' +
+                  ' &middot; <span class="text-monospace small">' + esc(ev.duration_formatted) + '</span>' + subLink +
+                '</div>' +
+                '<small class="text-muted text-monospace">' + esc(tsText) + '</small>' +
+              '</div>' + audioHtml +
+            '</div>';
+          } else if (ev.kind === 'NUDGE') {
+            var ackBadge = ev.acknowledged_at
+              ? '<span class="badge badge-success ml-1"><i class="fa fa-check mr-1"></i>Acknowledged</span>'
+              : '<span class="badge badge-warning ml-1">Pending Ack</span>';
+            listHtml += '<div class="list-group-item px-2 py-2 bg-light">' +
+              '<div class="d-flex justify-content-between">' +
+                '<div><i class="fa fa-bullhorn text-warning mr-1"></i><strong>' + esc(ev.summary) + '</strong>' + ackBadge + '</div>' +
+                '<small class="text-muted text-monospace">' + esc(tsText) + '</small>' +
+              '</div>' +
+              '<div class="small text-muted mt-1">' + esc(ev.message) + '</div>' +
+            '</div>';
+          } else {
+            var subHref = ev.submission_url
+              ? ' &middot; <a href="' + esc(ev.submission_url) + '" target="_blank">Open #' + esc(ev.submission_id) + '</a>'
+              : '';
+            var dwellBadge = ev.dwell_seconds != null
+              ? ' <span class="badge badge-light border text-monospace">' + esc(ev.dwell_seconds) + 's on page</span>'
+              : '';
+            listHtml += '<div class="list-group-item px-2 py-2">' +
+              '<div class="d-flex justify-content-between">' +
+                '<div><span class="badge badge-light border mr-1">' + esc(ev.action_type) + '</span> ' +
+                  esc(ev.summary) + dwellBadge + subHref +
+                '</div>' +
+                '<small class="text-muted text-monospace">' + esc(tsText) + '</small>' +
+              '</div>' +
+            '</div>';
+          }
+        });
+        listHtml += '</div>';
+        document.getElementById('inspectTimelineList').innerHTML = listHtml;
+      })
+      .catch(function () {
+        document.getElementById('inspectTimelineList').innerHTML = '<div class="alert alert-danger">Network error while loading clerk timeline.</div>';
+      });
+  }
+
+  function openNudgeModal(mode, userId, userName) {
+    document.getElementById('nudgeTargetMode').value = mode;
+    document.getElementById('nudgeRecipientId').value = userId || '';
+    document.getElementById('nudgePresetSelect').value = '';
+    document.getElementById('nudgeSeveritySelect').value = 'WARNING';
+    document.getElementById('nudgeTitleInput').value = 'Supervisor Notice';
+    document.getElementById('nudgeMessageInput').value = '';
+
+    var scopeGrp = document.getElementById('nudgeBroadcastScopeGroup');
+    if (mode === 'single') {
+      scopeGrp.classList.add('d-none');
+      document.getElementById('nudgeModalHeading').textContent = 'Send Notice to ' + (userName || ('Clerk #' + userId));
+    } else {
+      scopeGrp.classList.remove('d-none');
+      document.getElementById('nudgeModalHeading').textContent = 'Broadcast Supervisor Notice';
+    }
+
+    if (window.jQuery) {
+      window.jQuery('#sendNudgeModal').modal('show');
+    }
+  }
+
+  function submitNudge() {
+    var baseMode = document.getElementById('nudgeTargetMode').value;
+    var finalMode = baseMode === 'single' ? 'single' : document.getElementById('nudgeBroadcastScopeSelect').value;
+    var recipientId = document.getElementById('nudgeRecipientId').value;
+    var severity = document.getElementById('nudgeSeveritySelect').value;
+    var title = document.getElementById('nudgeTitleInput').value;
+    var message = document.getElementById('nudgeMessageInput').value.trim();
+    var sendToPhone = document.getElementById('nudgeSendToPhoneCheck').checked;
+
+    if (!message) {
+      window.alert('Please enter a message for the clerk(s).');
+      return;
+    }
+
+    var btn = document.getElementById('confirmSendNudgeBtn');
+    btn.disabled = true;
+
+    fetch(sendNudgeUrl, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        target_mode: finalMode,
+        recipient_id: recipientId,
+        severity: severity,
+        title: title,
+        message: message,
+        send_to_phone: sendToPhone
+      })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        btn.disabled = false;
+        if (data && data.status === 'ok') {
+          if (window.jQuery) window.jQuery('#sendNudgeModal').modal('hide');
+          showMonitorBanner('success', data.message || 'Supervisor notice sent.');
+          fetchLiveSnapshot();
+        } else {
+          window.alert((data && data.message) || 'Could not send notice.');
+        }
+      })
+      .catch(function () {
+        btn.disabled = false;
+        window.alert('Network error while sending notice.');
+      });
+  }
+
+  // Initial render from SSR snapshot
+  renderSnapshot(initialSnapshot);
+
+  // Event bindings
+  document.getElementById('manualRefreshBtn').addEventListener('click', fetchLiveSnapshot);
+  document.getElementById('openBroadcastModalBtn').addEventListener('click', function () {
+    openNudgeModal('broadcast', '', '');
+  });
+
+  document.getElementById('toggleAutoRefreshBtn').addEventListener('click', function () {
+    isPaused = !isPaused;
+    var dot = document.getElementById('livePulseDot');
+    if (isPaused) {
+      this.innerHTML = '<i class="fa fa-pause mr-1"></i><span>Paused</span>';
+      this.className = 'btn btn-sm btn-outline-warning mr-2';
+      if (dot) dot.style.backgroundColor = '#ffc107';
+    } else {
+      this.innerHTML = '<i class="fa fa-play mr-1"></i><span>Auto: 10s</span>';
+      this.className = 'btn btn-sm btn-outline-success mr-2';
+      if (dot) dot.style.backgroundColor = '#28a745';
+      fetchLiveSnapshot();
+    }
+  });
+
+  document.getElementById('filterWindowSelect').addEventListener('change', fetchLiveSnapshot);
+  document.getElementById('filterPresenceSelect').addEventListener('change', fetchLiveSnapshot);
+  document.getElementById('filterSearchInput').addEventListener('input', function () {
+    if (searchDebounce) window.clearTimeout(searchDebounce);
+    searchDebounce = window.setTimeout(fetchLiveSnapshot, 300);
+  });
+
+  document.getElementById('resetFiltersBtn').addEventListener('click', function () {
+    document.getElementById('filterWindowSelect').value = 'today';
+    document.getElementById('filterPresenceSelect').value = '';
+    document.getElementById('filterSearchInput').value = '';
+    currentAlertFilter = '';
+    fetchLiveSnapshot();
+  });
+
+  document.querySelectorAll('.alert-filter-pill').forEach(function (pill) {
+    pill.addEventListener('click', function () {
+      currentAlertFilter = this.getAttribute('data-alert') || '';
+      fetchLiveSnapshot();
+    });
+  });
+
+  document.getElementById('nudgePresetSelect').addEventListener('change', function () {
+    var preset = PRESETS[this.value];
+    if (!preset) return;
+    document.getElementById('nudgeSeveritySelect').value = preset.severity;
+    document.getElementById('nudgeTitleInput').value = preset.title;
+    document.getElementById('nudgeMessageInput').value = preset.message;
+  });
+
+  document.getElementById('confirmSendNudgeBtn').addEventListener('click', submitNudge);
+
+  document.addEventListener('click', function (evt) {
+    var inspectBtn = evt.target.closest('.js-inspect-clerk');
+    if (inspectBtn) {
+      openInspectModal(inspectBtn.getAttribute('data-user-id'), inspectBtn.getAttribute('data-user-name'));
+      return;
+    }
+    var nudgeBtn = evt.target.closest('.js-nudge-clerk');
+    if (nudgeBtn) {
+      openNudgeModal('single', nudgeBtn.getAttribute('data-user-id'), nudgeBtn.getAttribute('data-user-name'));
+      return;
+    }
+    var nudgeFromInspect = evt.target.closest('.js-nudge-from-inspect');
+    if (nudgeFromInspect) {
+      if (window.jQuery) window.jQuery('#inspectClerkModal').modal('hide');
+      openNudgeModal('single', nudgeFromInspect.getAttribute('data-user-id'), nudgeFromInspect.getAttribute('data-user-name'));
+      return;
+    }
+    var unpairFromInspect = evt.target.closest('.js-unpair-from-inspect');
+    if (unpairFromInspect) {
+      var devId = unpairFromInspect.getAttribute('data-device-id');
+      var devName = unpairFromInspect.getAttribute('data-device-name');
+      if (!window.confirm('Force unpair "' + devName + '" now?')) return;
+      fetch('/admin/clerkmonitor/unpair/' + encodeURIComponent(devId) + '/', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Accept': 'application/json' }
+      })
+        .then(function () {
+          if (window.jQuery) window.jQuery('#inspectClerkModal').modal('hide');
+          showMonitorBanner('info', 'Unpaired device "' + devName + '".');
+          fetchLiveSnapshot();
+        });
+    }
+  });
+
+  autoRefreshTimer = window.setInterval(function () {
+    if (!isPaused && !document.hidden) {
+      fetchLiveSnapshot();
+    }
+  }, 10000);
+})();
+</script>
+{% endblock %}

@@ -14,7 +14,7 @@ from flask_jwt_extended import (
     get_jwt_identity,
     set_access_cookies,
 )
-from flask_login import user_logged_out
+from flask_login import user_logged_in, user_logged_out
 from flask_principal import identity_loaded
 from flask_security import current_user
 from flask_security.utils import login_user, url_for_security
@@ -88,6 +88,7 @@ def create_app(settings_override=None):
     app.jinja_env.filters.update(custom_filters)
 
     # Login and logout signal handlers
+    user_logged_in.connect(on_user_logged_in)
     user_logged_out.connect(clear_session)
 
     @identity_loaded.connect_via(app)
@@ -172,14 +173,29 @@ def create_app(settings_override=None):
     return app, celery
 
 
-def clear_session(app, user):
-    """Clears the session and automatically unpairs active companion phone(s) on clerk logout."""
+def on_user_logged_in(app, user):
+    """Record clerk login event for live shift monitoring."""
     try:
         actual_user = user._get_current_object() if hasattr(user, "_get_current_object") else user
         if actual_user is not None and getattr(actual_user, "id", None) is not None:
+            from apollo.calls.monitoring import log_clerk_activity
+
+            log_clerk_activity(actual_user, "LOGIN", "Logged into Apollo Web")
+    except Exception:
+        pass
+
+
+def clear_session(app, user):
+    """Clears the session, clears live presence, and automatically unpairs active companion phone(s) on clerk logout."""
+    try:
+        actual_user = user._get_current_object() if hasattr(user, "_get_current_object") else user
+        if actual_user is not None and getattr(actual_user, "id", None) is not None:
+            from apollo.calls.monitoring import clear_user_live_presence, log_clerk_activity
             from apollo.calls.views_calls import unpair_clerk_devices
 
+            clear_user_live_presence(actual_user)
             unpair_clerk_devices(actual_user, reason="web_logout")
+            log_clerk_activity(actual_user, "LOGOUT", "Logged out of Apollo Web")
     except Exception:
         pass
 

@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
-from apollo.calls.models import ClerkDevice, DevicePairingToken  # noqa
+from apollo.calls.models import (  # noqa
+    ClerkActivityLog,
+    ClerkDevice,
+    DevicePairingToken,
+    SupervisorNudge,
+)
 from apollo.dal.models import Permission, Resource  # noqa
 from apollo.deployments.models import Deployment, Event # noqa
 from apollo.formsframework.models import Form, events_forms # noqa

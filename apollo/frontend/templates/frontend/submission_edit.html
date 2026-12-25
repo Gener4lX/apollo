@@ -81,9 +81,12 @@
 <form method="POST" enctype="multipart/form-data">
 <input type="hidden" name="next" value="{% if request.environ.get('HTTP_REFERER') == request.url %}{{ url_for('submissions.submission_list', form_id=form.id) }}{% else %}{{ request.environ.get('HTTP_REFERER', url_for('submissions.submission_list', form_id=form.id)) }}{% endif %}" />
 {{ submission_form.csrf_token() }}
+<input type="hidden" name="client_dwell_seconds" id="clientDwellSecondsInput" value="0" />
 {%- if form.form_type in ['CHECKLIST', 'SURVEY'] %}
 {%- for f in sibling_forms -%}{{ f.csrf_token() }}{%- endfor -%}{{ master_form.csrf_token() }}
 {%- endif %}
+
+<div id="liveSubmissionCollisionBanner" class="alert alert-warning d-none py-2 px-3 mb-2 shadow-sm border-warning" role="alert"></div>
 
 <div id="infocard" class="table-responsive sticky-top bg-white {{- ' rtl' if g.locale.text_direction == 'rtl' else '' }}">
   <table class="table table-bordered">

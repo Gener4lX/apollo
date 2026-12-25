@@ -216,6 +216,27 @@
   </div>
 </div>
 
+<div class="modal fade" id="supervisorNudgeModal" tabindex="-1" role="dialog" data-backdrop="static" data-keyboard="false" aria-labelledby="supervisorNudgeModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered" role="document">
+    <div class="modal-content border-warning shadow">
+      <div class="modal-header bg-warning text-dark" id="supervisorNudgeHeader">
+        <h5 class="modal-title font-weight-bold" id="supervisorNudgeModalLabel">
+          <i class="fa fa-bullhorn mr-2"></i><span id="supervisorNudgeTitle">{{ _('Supervisor Notice') }}</span>
+        </h5>
+      </div>
+      <div class="modal-body">
+        <div class="small text-muted mb-2" id="supervisorNudgeMeta"></div>
+        <div class="p-3 bg-light border rounded" id="supervisorNudgeBody" style="white-space: pre-wrap; font-size: 1rem;"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary font-weight-bold" id="ackSupervisorNudgeBtn">
+          <i class="fa fa-check mr-1"></i>{{ _('Acknowledge & Continue') }}
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script type="text/javascript">
 (function () {
   var csrfMeta = document.querySelector('meta[name="csrf-token"]');
@@ -604,6 +625,170 @@
           pairPollTimer = null;
         }
       });
+    }
+
+    initLiveClerkPresenceAndNudges();
+  }
+
+  var pageOpenedAtMs = Date.now();
+  var lastInteractionAtMs = Date.now();
+  var activeNudgeQueue = [];
+  var currentlyDisplayedNudge = null;
+  var heartbeatTimer = null;
+
+  function detectCurrentSubmissionId() {
+    var root = document.getElementById('companionCallLogRoot');
+    if (root && root.getAttribute('data-submission-id')) {
+      return parseInt(root.getAttribute('data-submission-id'), 10) || null;
+    }
+    var m = (window.location.pathname || '').match(/\/submissions\/(\d+)(?:\/|$)/);
+    return m ? (parseInt(m[1], 10) || null) : null;
+  }
+
+  function updateCollisionBanner(otherViewers) {
+    var banner = document.getElementById('liveSubmissionCollisionBanner');
+    if (!banner) return;
+    if (!Array.isArray(otherViewers) || otherViewers.length === 0) {
+      banner.classList.add('d-none');
+      banner.innerHTML = '';
+      return;
+    }
+    var parts = otherViewers.map(function (v) {
+      var tag = v.state === 'calling' ? ' <span class="badge badge-danger">On Call</span>' : ' <span class="badge badge-secondary">Viewing</span>';
+      return '<strong>' + escapeHtml(v.display_name) + '</strong>' + tag;
+    });
+    banner.innerHTML = '<i class="fa fa-eye mr-2"></i><strong>Live Collision Warning:</strong> ' +
+      parts.join(', ') + ' currently ' + (otherViewers.length === 1 ? 'has' : 'have') +
+      ' this submission open. Coordinate before editing or placing duplicate calls.';
+    banner.classList.remove('d-none');
+  }
+
+  function showNextQueuedNudge() {
+    if (currentlyDisplayedNudge || activeNudgeQueue.length === 0) return;
+    currentlyDisplayedNudge = activeNudgeQueue.shift();
+
+    var headerEl = document.getElementById('supervisorNudgeHeader');
+    var titleEl = document.getElementById('supervisorNudgeTitle');
+    var metaEl = document.getElementById('supervisorNudgeMeta');
+    var bodyEl = document.getElementById('supervisorNudgeBody');
+
+    if (titleEl) titleEl.textContent = currentlyDisplayedNudge.title || 'Supervisor Notice';
+    if (metaEl) {
+      metaEl.textContent = 'From: ' + (currentlyDisplayedNudge.sender_name || 'Supervisor') +
+        (currentlyDisplayedNudge.is_broadcast ? ' (Broadcast to Clerks)' : '');
+    }
+    if (bodyEl) bodyEl.textContent = currentlyDisplayedNudge.message || '';
+    if (headerEl) {
+      if (currentlyDisplayedNudge.severity === 'URGENT') {
+        headerEl.className = 'modal-header bg-danger text-white';
+      } else if (currentlyDisplayedNudge.severity === 'INFO') {
+        headerEl.className = 'modal-header bg-info text-white';
+      } else {
+        headerEl.className = 'modal-header bg-warning text-dark';
+      }
+    }
+
+    if (window.jQuery && document.getElementById('supervisorNudgeModal')) {
+      window.jQuery('#supervisorNudgeModal').modal('show');
+    } else {
+      window.alert((currentlyDisplayedNudge.title || 'Supervisor Notice') + '\n\n' + (currentlyDisplayedNudge.message || ''));
+      acknowledgeCurrentNudge();
+    }
+  }
+
+  function enqueuePendingNudges(nudges) {
+    if (!Array.isArray(nudges) || nudges.length === 0) return;
+    nudges.forEach(function (n) {
+      if (!n || !n.id) return;
+      if (currentlyDisplayedNudge && currentlyDisplayedNudge.id === n.id) return;
+      var exists = activeNudgeQueue.some(function (q) { return q.id === n.id; });
+      if (!exists) activeNudgeQueue.push(n);
+    });
+    showNextQueuedNudge();
+  }
+
+  function acknowledgeCurrentNudge() {
+    var nudge = currentlyDisplayedNudge;
+    if (!nudge) return;
+    var ackBtn = document.getElementById('ackSupervisorNudgeBtn');
+    if (ackBtn) ackBtn.disabled = true;
+
+    fetch('/api/monitoring/nudges/' + encodeURIComponent(nudge.id) + '/ack/', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Accept': 'application/json',
+        'X-CSRFToken': csrfToken
+      }
+    })
+      .catch(function () {})
+      .finally(function () {
+        if (ackBtn) ackBtn.disabled = false;
+        if (window.jQuery && document.getElementById('supervisorNudgeModal')) {
+          window.jQuery('#supervisorNudgeModal').modal('hide');
+        }
+        currentlyDisplayedNudge = null;
+        window.setTimeout(showNextQueuedNudge, 350);
+      });
+  }
+
+  function sendWebPresenceHeartbeat() {
+    var idleSec = Math.max(0, Math.floor((Date.now() - lastInteractionAtMs) / 1000));
+    if (document.hidden && idleSec < 120) {
+      // Keep accurate tab inactivity if clerk switched away
+      idleSec = Math.max(idleSec, Math.floor((Date.now() - lastInteractionAtMs) / 1000));
+    }
+    var subId = detectCurrentSubmissionId();
+    var dwellInput = document.getElementById('clientDwellSecondsInput');
+    if (dwellInput) {
+      dwellInput.value = String(Math.max(0, Math.round((Date.now() - pageOpenedAtMs) / 1000)));
+    }
+
+    fetch('/api/monitoring/web-heartbeat/', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'X-CSRFToken': csrfToken
+      },
+      body: JSON.stringify({
+        page_path: window.location.pathname || '/',
+        page_label: (document.title || '').slice(0, 140),
+        submission_id: subId,
+        idle_seconds: idleSec
+      })
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || data.status !== 'ok') return;
+        updateCollisionBanner(data.other_viewers || []);
+        enqueuePendingNudges(data.pending_nudges || []);
+      })
+      .catch(function () {});
+  }
+
+  function initLiveClerkPresenceAndNudges() {
+    var markActive = function () { lastInteractionAtMs = Date.now(); };
+    ['mousemove', 'keydown', 'mousedown', 'scroll', 'touchstart', 'focus'].forEach(function (evName) {
+      window.addEventListener(evName, markActive, { passive: true });
+    });
+
+    document.addEventListener('submit', function () {
+      var dwellInput = document.getElementById('clientDwellSecondsInput');
+      if (dwellInput) {
+        dwellInput.value = String(Math.max(0, Math.round((Date.now() - pageOpenedAtMs) / 1000)));
+      }
+    });
+
+    var ackBtn = document.getElementById('ackSupervisorNudgeBtn');
+    if (ackBtn) {
+      ackBtn.addEventListener('click', acknowledgeCurrentNudge);
+    }
+
+    sendWebPresenceHeartbeat();
+    if (!heartbeatTimer) {
+      heartbeatTimer = window.setInterval(sendWebPresenceHeartbeat, 20000);
     }
   }
 

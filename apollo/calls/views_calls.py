@@ -52,6 +52,7 @@ from apollo.calls.helpers import (
     validate_call_status,
 )
 from apollo.calls.models import ClerkDevice, DevicePairingToken, now_naive_utc, to_naive_utc
+from apollo.calls.monitoring import log_clerk_activity
 from apollo.core import csrf, db
 from apollo.frontend import permissions, route
 
@@ -285,6 +286,12 @@ def unpair_clerk_devices(
             tokens_to_notify.append((dev.id, dev.fcm_token.strip()))
 
     db.session.commit()
+    log_clerk_activity(
+        user,
+        action_type="DEVICE_UNPAIRED",
+        summary=f"Companion phone unpaired ({reason})",
+        details={"reason": reason, "count": len(active_devices)},
+    )
 
     ts_iso = _iso_utc(now_naive_utc()) or ""
     for dev_id, fcm_tok in tokens_to_notify:
@@ -380,6 +387,12 @@ def _provision_device_for_user(
         db.session.add(device)
 
     db.session.commit()
+    log_clerk_activity(
+        user,
+        action_type="DEVICE_PAIRED",
+        summary=f"Paired companion phone: {clean_name}",
+        details={"device_id": device.id, "device_name": clean_name},
+    )
     return device, raw_access_token
 
 
