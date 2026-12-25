@@ -173,13 +173,22 @@ def create_app(settings_override=None):
 
 
 def clear_session(app, user):
-    """Clears the session."""
+    """Clears the session and automatically unpairs active companion phone(s) on clerk logout."""
+    try:
+        actual_user = user._get_current_object() if hasattr(user, "_get_current_object") else user
+        if actual_user is not None and getattr(actual_user, "id", None) is not None:
+            from apollo.calls.views_calls import unpair_clerk_devices
+
+            unpair_clerk_devices(actual_user, reason="web_logout")
+    except Exception:
+        pass
+
     session.clear()
 
-    # pop request globals
-    delattr(g, "deployment")
-    delattr(g, "event")
-    delattr(g, "locale")
+    # pop request globals safely
+    for attr in ("deployment", "event", "locale"):
+        if hasattr(g, attr):
+            delattr(g, attr)
 
 
 def handle_error(e):

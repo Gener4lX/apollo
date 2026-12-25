@@ -43,9 +43,12 @@ from apollo.calls.helpers import (
     generate_secret_token,
     hash_token,
     normalize_dial_phone,
+    normalize_incoming_caller_phone,
     parse_byte_range,
     parse_iso_or_epoch_timestamp,
+    trailing_phone_key,
     validate_audio_filename,
+    validate_call_direction,
     validate_call_status,
 )
 from apollo.calls.models import ClerkDevice, DevicePairingToken, now_naive_utc, to_naive_utc
@@ -183,6 +186,8 @@ def serialize_call(call: models.ContactHistory, viewer: Optional[models.User] = 
         "participant_id": call.participant_id,
         "clerk_name": call.clerk_display_name,
         "clerk_email": call.user.email if call.user else "",
+        "call_direction": call.resolved_direction,
+        "is_matched_observer": bool(call.participant_id),
         "observer_name": call.resolved_observer_name,
         "phone_number": call.resolved_phone_number,
         "status": call.status or "NOTE",
@@ -241,6 +246,67 @@ def _find_conflicting_active_device(user: models.User, incoming_identifier: Opti
     return None
 
 
+def _device_unpaired_401():
+    """Standardized 401 JSON payload when a device token has been unpaired or revoked."""
+    return (
+        jsonify(
+            {
+                "status": "error",
+                "error": "DEVICE_UNPAIRED",
+                "code": "DEVICE_UNPAIRED",
+                "message": _("This phone has been unpaired from Apollo."),
+            }
+        ),
+        HTTPStatus.UNAUTHORIZED,
+    )
+
+
+def unpair_clerk_devices(
+    user: models.User,
+    reason: str = "web_unpair",
+    target_device_id: Optional[int] = None,
+) -> int:
+    """Deactivate active paired phone(s) for ``user`` and push a high-priority FORCE_UNPAIR FCM message."""
+    if user is None or getattr(user, "id", None) is None:
+        return 0
+
+    query = ClerkDevice.query.filter_by(user_id=user.id, is_active=True)
+    if target_device_id is not None:
+        query = query.filter_by(id=target_device_id)
+
+    active_devices = query.all()
+    if not active_devices:
+        return 0
+
+    tokens_to_notify = []
+    for dev in active_devices:
+        dev.is_active = False
+        if dev.fcm_token:
+            tokens_to_notify.append((dev.id, dev.fcm_token.strip()))
+
+    db.session.commit()
+
+    ts_iso = _iso_utc(now_naive_utc()) or ""
+    for dev_id, fcm_tok in tokens_to_notify:
+        if not fcm_tok:
+            continue
+        try:
+            send_call_fcm_push(
+                fcm_tok,
+                {
+                    "action": "FORCE_UNPAIR",
+                    "type": "FORCE_UNPAIR",
+                    "reason": reason,
+                    "timestamp": ts_iso,
+                },
+                current_app.config,
+            )
+        except Exception as exc:
+            logger.info("Could not deliver FORCE_UNPAIR FCM push to device %s: %s", dev_id, exc)
+
+    return len(active_devices)
+
+
 def notify_and_deactivate_device(device: ClerkDevice, replaced_by_label: str) -> None:
     """Deactivate a paired ClerkDevice and send a best-effort FCM signout notice."""
     old_fcm = (device.fcm_token or "").strip()
@@ -250,8 +316,11 @@ def notify_and_deactivate_device(device: ClerkDevice, replaced_by_label: str) ->
             send_call_fcm_push(
                 old_fcm,
                 {
+                    "action": "FORCE_UNPAIR",
                     "type": "DEVICE_REPLACED",
+                    "reason": "device_replaced",
                     "replaced_by": replaced_by_label,
+                    "timestamp": _iso_utc(now_naive_utc()) or "",
                     "message": f"Your Apollo account was paired on {replaced_by_label}.",
                 },
                 current_app.config,
@@ -373,16 +442,7 @@ def device_status():
     if _extract_bearer_token():
         device = _authenticate_device()
         if device is None:
-            return (
-                jsonify(
-                    {
-                        "status": "error",
-                        "code": "DEVICE_REVOKED",
-                        "message": _("This phone has been unpaired or replaced by another device."),
-                    }
-                ),
-                HTTPStatus.UNAUTHORIZED,
-            )
+            return _device_unpaired_401()
         user = device.user
     else:
         user, device = _resolve_authenticated_clerk()
@@ -606,16 +666,7 @@ def update_device_fcm_token():
     """Update the active FCM registration token for the authenticated Android device."""
     device = _authenticate_device()
     if device is None:
-        return (
-            jsonify(
-                {
-                    "status": "error",
-                    "code": "DEVICE_REVOKED",
-                    "message": _("This phone has been unpaired or replaced by another device."),
-                }
-            ),
-            HTTPStatus.UNAUTHORIZED,
-        )
+        return _device_unpaired_401()
 
     payload = request.get_json(silent=True) or {}
     fcm_token = (payload.get("fcm_token") or "").strip()
@@ -645,8 +696,7 @@ def unpair_device():
         # Enforce CSRF check when called via browser session cookie
         csrf.protect()
         user = current_user._get_current_object()
-        ClerkDevice.query.filter_by(user_id=user.id, is_active=True).update({"is_active": False})
-        db.session.commit()
+        unpair_clerk_devices(user, reason="web_unpair")
         return jsonify({"status": "ok", "paired": False})
 
     return jsonify({"status": "error", "message": _("Authentication required.")}), HTTPStatus.UNAUTHORIZED
@@ -759,6 +809,7 @@ def initiate_call():
         participant_id=participant.id if participant else None,
         submission_id=submission.id if submission else None,
         user_id=user.id,
+        call_direction="OUTGOING_WEB",
         phone_number=dial_phone,
         observer_name=observer_name,
         status="INITIATED",
@@ -832,16 +883,7 @@ def get_pending_calls():
     """Return recently initiated unclaimed calls (within last 2 minutes) for the paired clerk device."""
     device = _authenticate_device()
     if device is None:
-        return (
-            jsonify(
-                {
-                    "status": "error",
-                    "code": "DEVICE_REVOKED",
-                    "message": _("This phone has been unpaired or replaced by another device."),
-                }
-            ),
-            HTTPStatus.UNAUTHORIZED,
-        )
+        return _device_unpaired_401()
 
     cutoff = now_naive_utc() - timedelta(seconds=120)
     pending_calls = (
@@ -882,16 +924,7 @@ def claim_call(call_id: int):
     """Acknowledge that the Android phone received the call trigger and is dialing."""
     device = _authenticate_device()
     if device is None:
-        return (
-            jsonify(
-                {
-                    "status": "error",
-                    "code": "DEVICE_REVOKED",
-                    "message": _("This phone has been unpaired or replaced by another device."),
-                }
-            ),
-            HTTPStatus.UNAUTHORIZED,
-        )
+        return _device_unpaired_401()
 
     call_record = models.ContactHistory.query.filter_by(id=call_id).first()
     if call_record is None:
@@ -972,16 +1005,7 @@ def complete_call(call_id: int):
     """Receive call duration, status, timestamps, and optional native audio recording from Android."""
     device = _authenticate_device()
     if device is None:
-        return (
-            jsonify(
-                {
-                    "status": "error",
-                    "code": "DEVICE_REVOKED",
-                    "message": _("This phone has been unpaired or replaced by another device."),
-                }
-            ),
-            HTTPStatus.UNAUTHORIZED,
-        )
+        return _device_unpaired_401()
 
     call_record = (
         models.ContactHistory.query.options(
@@ -1075,6 +1099,251 @@ def complete_call(call_id: int):
         {
             "status": "ok",
             "call": serialize_call(call_record, viewer=device.user),
+        }
+    )
+
+
+def _match_observer_and_submission_by_phone(
+    deployment_id: int,
+    caller_phone: str,
+) -> Tuple[Optional[models.Participant], Optional[models.Submission]]:
+    """Match an incoming caller's Ethiopian phone number (trailing 9 digits) to an Observer and active Submission."""
+    match_key = trailing_phone_key(caller_phone, 9)
+    if len(match_key) != 9:
+        return None, None
+
+    digits_expr = func.regexp_replace(models.PhoneContact.number, r"[^0-9]", "", "g")
+
+    participant = None
+    try:
+        default_ev = models.Event.default()
+        if default_ev and default_ev.deployment_id == deployment_id:
+            active_events = models.Event.overlapping_events(default_ev)
+            participant = (
+                active_events.join(
+                    models.Participant,
+                    models.Participant.participant_set_id == models.Event.participant_set_id,
+                )
+                .join(models.PhoneContact, models.PhoneContact.participant_id == models.Participant.id)
+                .with_entities(models.Participant)
+                .filter(func.right(digits_expr, 9) == match_key)
+                .order_by(
+                    models.PhoneContact.verified.desc(),
+                    models.PhoneContact.updated.desc(),
+                    models.Participant.id.desc(),
+                )
+                .first()
+            )
+    except Exception:
+        participant = None
+
+    if participant is None:
+        participant = (
+            models.Participant.query.join(
+                models.ParticipantSet,
+                models.Participant.participant_set_id == models.ParticipantSet.id,
+            )
+            .join(models.PhoneContact, models.PhoneContact.participant_id == models.Participant.id)
+            .filter(
+                models.ParticipantSet.deployment_id == deployment_id,
+                func.right(digits_expr, 9) == match_key,
+            )
+            .order_by(
+                models.PhoneContact.verified.desc(),
+                models.PhoneContact.updated.desc(),
+                models.Participant.id.desc(),
+            )
+            .first()
+        )
+
+    matched_submission = None
+    if participant is None:
+        sub_digits = func.regexp_replace(models.Submission.last_phone_number, r"[^0-9]", "", "g")
+        matched_submission = (
+            models.Submission.query.filter(
+                models.Submission.deployment_id == deployment_id,
+                models.Submission.submission_type == "O",
+                models.Submission.last_phone_number.isnot(None),
+                func.right(sub_digits, 9) == match_key,
+            )
+            .order_by(
+                models.Submission.participant_updated.desc().nullslast(),
+                models.Submission.id.desc(),
+            )
+            .first()
+        )
+        if matched_submission is not None:
+            participant = matched_submission.participant
+
+    if participant is not None and matched_submission is None:
+        matched_submission = (
+            models.Submission.query.join(models.Form, models.Submission.form_id == models.Form.id)
+            .filter(
+                models.Submission.deployment_id == deployment_id,
+                models.Submission.participant_id == participant.id,
+                models.Submission.submission_type == "O",
+            )
+            .order_by(
+                sa.case((models.Form.form_type == "CHECKLIST", 0), else_=1),
+                models.Submission.participant_updated.desc().nullslast(),
+                models.Submission.updated.desc().nullslast(),
+                models.Submission.id.desc(),
+            )
+            .first()
+        )
+
+    return participant, matched_submission
+
+
+@route(bp, "/api/calls/sync", strict_slashes=False, methods=["POST"])
+@csrf.exempt
+def sync_incoming_call():
+    """Persist an incoming (answered or missed) phone call and optional recording under the paired clerk account."""
+    device = _authenticate_device()
+    if device is None:
+        return _device_unpaired_401()
+
+    clerk = device.user
+    form_data = request.form if request.form else (request.get_json(silent=True) or {})
+
+    caller_phone = normalize_incoming_caller_phone(form_data.get("phone_number"))
+    try:
+        call_direction = validate_call_direction(form_data.get("call_direction"), default="INCOMING")
+    except ValueError as exc:
+        return jsonify({"status": "error", "message": str(exc)}), HTTPStatus.BAD_REQUEST
+
+    raw_duration = form_data.get("duration_seconds")
+    duration_seconds = 0
+    if raw_duration not in (None, ""):
+        try:
+            duration_seconds = max(0, int(float(raw_duration)))
+        except (TypeError, ValueError):
+            return jsonify({"status": "error", "message": _("Invalid duration_seconds.")}), HTTPStatus.BAD_REQUEST
+
+    default_status = "COMPLETED" if duration_seconds > 0 else "MISSED"
+    try:
+        call_status = validate_call_status(form_data.get("call_status") or default_status)
+    except ValueError as exc:
+        return jsonify({"status": "error", "message": str(exc)}), HTTPStatus.BAD_REQUEST
+
+    try:
+        started_at = to_naive_utc(parse_iso_or_epoch_timestamp(form_data.get("started_at"))) or now_naive_utc()
+        ended_at = to_naive_utc(parse_iso_or_epoch_timestamp(form_data.get("ended_at")))
+    except ValueError as exc:
+        return jsonify({"status": "error", "message": f"Invalid timestamp format: {exc}"}), HTTPStatus.BAD_REQUEST
+
+    client_call_key = (form_data.get("client_call_key") or "").strip()[:180]
+    sync_marker = f"sync:{client_call_key}" if client_call_key else None
+
+    # 1. Deduplicate on client_call_key or (clerk.id, call_direction, phone_number/trailing-9, started_at +- 4s)
+    existing_call = None
+    if sync_marker:
+        existing_call = models.ContactHistory.query.filter_by(
+            user_id=clerk.id,
+            fcm_message_id=sync_marker,
+        ).first()
+
+    if existing_call is None:
+        window_start = started_at - timedelta(seconds=4)
+        window_end = started_at + timedelta(seconds=4)
+        candidates = (
+            models.ContactHistory.query.filter(
+                models.ContactHistory.user_id == clerk.id,
+                models.ContactHistory.call_direction == call_direction,
+                models.ContactHistory.started_at >= window_start,
+                models.ContactHistory.started_at <= window_end,
+            )
+            .all()
+        )
+        caller_key = trailing_phone_key(caller_phone, 9)
+        for cand in candidates:
+            cand_key = trailing_phone_key(cand.phone_number, 9)
+            if (caller_key and cand_key == caller_key) or (cand.phone_number == caller_phone):
+                existing_call = cand
+                break
+
+    # 2. Match Ethiopian observer phone number (+2519..., 09..., +2517..., 07...) if possible
+    participant, matched_submission = _match_observer_and_submission_by_phone(
+        deployment_id=clerk.deployment_id,
+        caller_phone=caller_phone,
+    )
+
+    observer_label = None
+    if participant is not None:
+        p_name = (participant.name or "").strip()
+        p_code = (participant.participant_id or "").strip()
+        observer_label = f"{p_name} ({p_code})" if (p_name and p_code) else (p_name or p_code or None)
+
+    now = now_naive_utc()
+    if existing_call is not None:
+        call_record = existing_call
+        call_record.status = call_status
+        call_record.duration_seconds = duration_seconds
+        call_record.started_at = started_at
+        if ended_at is not None:
+            call_record.ended_at = ended_at
+        if call_record.participant_id is None and participant is not None:
+            call_record.participant_id = participant.id
+        if call_record.submission_id is None and matched_submission is not None:
+            call_record.submission_id = matched_submission.id
+        if not call_record.observer_name and observer_label:
+            call_record.observer_name = observer_label
+        if sync_marker and not call_record.fcm_message_id:
+            call_record.fcm_message_id = sync_marker
+        call_record.updated = now
+    else:
+        call_record = models.ContactHistory(
+            participant_id=participant.id if participant else None,
+            submission_id=matched_submission.id if matched_submission else None,
+            user_id=clerk.id,
+            call_direction=call_direction,
+            phone_number=caller_phone,
+            observer_name=observer_label,
+            status=call_status,
+            duration_seconds=duration_seconds,
+            started_at=started_at,
+            ended_at=ended_at,
+            fcm_message_id=sync_marker,
+            description=(form_data.get("note") or "").strip() or None,
+            created=now,
+            updated=now,
+        )
+        db.session.add(call_record)
+        db.session.flush()
+
+    uploaded_audio = (
+        request.files.get("audio_file")
+        or request.files.get("audio")
+        or request.files.get("recording")
+    )
+    if uploaded_audio and uploaded_audio.filename:
+        try:
+            stored_path, orig_name, content_type, file_size = _save_uploaded_call_recording(
+                call_record, uploaded_audio
+            )
+        except ValueError as exc:
+            db.session.rollback()
+            return jsonify({"status": "error", "message": str(exc)}), HTTPStatus.BAD_REQUEST
+        except Exception as exc:
+            logger.exception("Failed saving incoming call recording for clerk_id=%s", clerk.id)
+            db.session.rollback()
+            return (
+                jsonify({"status": "error", "message": f"Failed to store audio recording: {exc}"}),
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+
+        call_record.audio_file_path = stored_path
+        call_record.audio_original_filename = orig_name
+        call_record.audio_content_type = content_type
+        call_record.audio_file_size = file_size
+
+    db.session.commit()
+
+    return jsonify(
+        {
+            "status": "ok",
+            "matched_observer": participant is not None,
+            "call": serialize_call(call_record, viewer=clerk),
         }
     )
 

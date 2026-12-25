@@ -351,7 +351,13 @@ class ContactHistory(BaseModel):
         ('INITIATED', _('Initiated')),
         ('COMPLETED', _('Completed')),
         ('NO_ANSWER', _('No Answer')),
+        ('MISSED', _('Missed')),
         ('FAILED', _('Failed')),
+    )
+
+    CALL_DIRECTIONS = (
+        ('OUTGOING_WEB', _('Outgoing')),
+        ('INCOMING', _('Incoming')),
     )
 
     id = db.Column(db.Integer, nullable=False, primary_key=True)
@@ -364,6 +370,7 @@ class ContactHistory(BaseModel):
     user_id = db.Column(
         db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'),
         nullable=False)
+    call_direction = db.Column(db.String(32), nullable=True, index=True)
     phone_number = db.Column(db.String(64), nullable=True)
     observer_name = db.Column(db.String(255), nullable=True)
     status = db.Column(db.String(32), nullable=True, index=True)
@@ -396,6 +403,14 @@ class ContactHistory(BaseModel):
     @property
     def has_audio(self) -> bool:
         return bool(self.audio_file_path)
+
+    @property
+    def resolved_direction(self) -> str:
+        if self.call_direction:
+            return self.call_direction
+        if self.status:
+            return 'OUTGOING_WEB'
+        return 'NOTE'
 
     @property
     def effective_timestamp(self):

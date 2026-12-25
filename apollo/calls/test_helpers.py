@@ -9,9 +9,12 @@ from helpers import (
     generate_secret_token,
     hash_token,
     normalize_dial_phone,
+    normalize_incoming_caller_phone,
     parse_byte_range,
     parse_iso_or_epoch_timestamp,
+    trailing_phone_key,
     validate_audio_filename,
+    validate_call_direction,
     validate_call_status,
 )
 
@@ -39,8 +42,27 @@ class CallHelpersTestCase(unittest.TestCase):
         self.assertEqual(validate_call_status(" NO_ANSWER "), "NO_ANSWER")
         self.assertEqual(validate_call_status("FAILED"), "FAILED")
         self.assertEqual(validate_call_status("INITIATED"), "INITIATED")
+        self.assertEqual(validate_call_status("missed"), "MISSED")
         with self.assertRaises(ValueError):
             validate_call_status("UNKNOWN")
+
+    def test_incoming_phone_and_direction_helpers(self):
+        self.assertEqual(normalize_incoming_caller_phone("+251 911-223-344"), "+251911223344")
+        self.assertEqual(normalize_incoming_caller_phone("0711 22 33 44"), "0711223344")
+        self.assertEqual(normalize_incoming_caller_phone(""), "Unknown")
+        self.assertEqual(normalize_incoming_caller_phone("PRIVATE"), "Unknown")
+
+        self.assertEqual(trailing_phone_key("+251911223344"), "911223344")
+        self.assertEqual(trailing_phone_key("0911223344"), "911223344")
+        self.assertEqual(trailing_phone_key("+251712345678"), "712345678")
+        self.assertEqual(trailing_phone_key("0712345678"), "712345678")
+        self.assertEqual(trailing_phone_key("Unknown"), "")
+
+        self.assertEqual(validate_call_direction("incoming"), "INCOMING")
+        self.assertEqual(validate_call_direction("OUTGOING_WEB"), "OUTGOING_WEB")
+        self.assertEqual(validate_call_direction("missed"), "INCOMING")
+        with self.assertRaises(ValueError):
+            validate_call_direction("INVALID_DIR")
 
     def test_validate_audio_filename(self):
         for ext, expected_mime in [

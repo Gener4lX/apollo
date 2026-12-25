@@ -39,7 +39,8 @@ ALLOWED_MIME_PREFIXES = (
     "application/octet-stream",
 )
 
-VALID_CALL_STATUSES = {"INITIATED", "COMPLETED", "NO_ANSWER", "FAILED"}
+VALID_CALL_STATUSES = {"INITIATED", "COMPLETED", "NO_ANSWER", "FAILED", "MISSED"}
+VALID_CALL_DIRECTIONS = {"OUTGOING_WEB", "INCOMING"}
 
 _DIAL_CLEAN_RE = re.compile(r"[^\d+]")
 _BYTE_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
@@ -71,6 +72,47 @@ def normalize_dial_phone(raw_phone: Optional[str]) -> str:
 
     if len(digits_only) < 3:
         raise ValueError("Phone number is too short")
+    return normalized
+
+
+def normalize_incoming_caller_phone(raw_phone: Optional[str]) -> str:
+    """Normalize an incoming caller ID; preserves 'Unknown' if cellular caller ID was withheld."""
+    if not raw_phone:
+        return "Unknown"
+    text = str(raw_phone).strip()
+    if not text or text.lower() in ("unknown", "private", "restricted", "anonymous", "-1", "-2"):
+        return "Unknown"
+    cleaned = _DIAL_CLEAN_RE.sub("", text)
+    if cleaned.startswith("+"):
+        digits_only = re.sub(r"\D", "", cleaned[1:])
+        return f"+{digits_only}" if digits_only else "Unknown"
+    digits_only = re.sub(r"\D", "", cleaned)
+    return digits_only if digits_only else "Unknown"
+
+
+def trailing_phone_key(raw_phone: Optional[str], length: int = 9) -> str:
+    """Extract trailing 9 digits for Ethiopian phone matching (+2519..., 09..., +2517..., 07...)."""
+    if not raw_phone:
+        return ""
+    digits = re.sub(r"\D", "", str(raw_phone))
+    if len(digits) >= length:
+        return digits[-length:]
+    return ""
+
+
+def validate_call_direction(raw_direction: Optional[str], default: str = "INCOMING") -> str:
+    """Normalize and validate call_direction ('INCOMING' or 'OUTGOING_WEB')."""
+    if not raw_direction:
+        return default
+    normalized = str(raw_direction).strip().upper()
+    if normalized == "OUTGOING":
+        normalized = "OUTGOING_WEB"
+    elif normalized == "MISSED":
+        normalized = "INCOMING"
+    if normalized not in VALID_CALL_DIRECTIONS:
+        raise ValueError(
+            f"Unsupported call_direction '{raw_direction}'. Expected one of {sorted(VALID_CALL_DIRECTIONS)}"
+        )
     return normalized
 
 

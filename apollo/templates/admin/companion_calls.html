@@ -22,8 +22,8 @@
 {% block body %}
 <div class="d-flex justify-content-between align-items-center flex-wrap mb-3">
   <div>
-    <h4 class="mb-0"><i class="fa fa-phone-square text-primary mr-2"></i>{{ _('Paired Clerks & Call Recordings') }}</h4>
-    <small class="text-muted">{{ _('Monitor active clerk companion phones, verify native call recording uploads, and listen to observer calls.') }}</small>
+    <h4 class="mb-0"><i class="fa fa-phone-square text-primary mr-2"></i>{{ _('Paired Clerks & Call Recordings (Incoming & Outgoing)') }}</h4>
+    <small class="text-muted">{{ _('Monitor active clerk companion phones, track incoming & outgoing observer calls, and listen to or download call recordings.') }}</small>
   </div>
   <a href="{{ url_for('companioncalls.index') }}" class="btn btn-sm btn-outline-secondary mt-2 mt-md-0">
     <i class="fa fa-refresh mr-1"></i>{{ _('Refresh') }}
@@ -46,10 +46,14 @@
   <div class="col-md-4 mb-2">
     <div class="card shadow-sm kpi-card h-100">
       <div class="card-body py-3">
-        <div class="text-muted small text-uppercase font-weight-bold">{{ _('Companion Calls Placed') }}</div>
+        <div class="text-muted small text-uppercase font-weight-bold">{{ _('Companion Calls Captured') }}</div>
         <div class="h3 mb-1 font-weight-bold">{{ total_calls_all }}</div>
         <div class="small text-muted">
-          <span class="text-success font-weight-bold">{{ total_completed_all }}</span> {{ _('completed calls') }}
+          <span class="text-primary font-weight-bold">&nearr; {{ total_outgoing_all }}</span> {{ _('outgoing') }}
+          &middot;
+          <span class="text-info font-weight-bold">&swarr; {{ total_incoming_all }}</span> {{ _('incoming') }}
+          &middot;
+          <span class="text-success font-weight-bold">{{ total_completed_all }}</span> {{ _('completed') }}
         </div>
       </div>
     </div>
@@ -72,11 +76,11 @@
   <div class="card-header d-flex justify-content-between align-items-center flex-wrap">
     <h5 class="mb-0"><i class="fa fa-mobile mr-2"></i>{{ _('Paired Clerk Phones') }}</h5>
     <div class="btn-group btn-group-sm mt-2 mt-sm-0" role="group">
-      <a href="{{ url_for('companioncalls.index', devices='active', clerk_id=selected_clerk_id, status=selected_status, audio=selected_audio, q=search_q) }}"
+      <a href="{{ url_for('companioncalls.index', devices='active', clerk_id=selected_clerk_id, direction=selected_direction, caller_match=selected_caller_match, status=selected_status, audio=selected_audio, date_from=date_from_str, date_to=date_to_str, q=search_q) }}"
          class="btn {{ 'btn-primary' if device_scope != 'all' else 'btn-outline-primary' }}">
         {{ _('Active Only') }}
       </a>
-      <a href="{{ url_for('companioncalls.index', devices='all', clerk_id=selected_clerk_id, status=selected_status, audio=selected_audio, q=search_q) }}"
+      <a href="{{ url_for('companioncalls.index', devices='all', clerk_id=selected_clerk_id, direction=selected_direction, caller_match=selected_caller_match, status=selected_status, audio=selected_audio, date_from=date_from_str, date_to=date_to_str, q=search_q) }}"
          class="btn {{ 'btn-primary' if device_scope == 'all' else 'btn-outline-primary' }}">
         {{ _('Include Unpaired History') }}
       </a>
@@ -90,7 +94,7 @@
           <th>{{ _('Phone Model') }}</th>
           <th>{{ _('Push & Heartbeat') }}</th>
           <th>{{ _('Paired At') }}</th>
-          <th class="text-center">{{ _('Calls (Completed / Total)') }}</th>
+          <th class="text-center">{{ _('Calls (Out / In / Total)') }}</th>
           <th class="text-center">{{ _('Recordings Uploaded') }}</th>
           <th class="text-right">{{ _('Talk Time') }}</th>
           <th class="text-right">{{ _('Actions') }}</th>
@@ -98,7 +102,7 @@
       </thead>
       <tbody>
         {% for dev in paired_devices %}
-        {%- set stats = clerk_stats_map.get(dev.user_id, {'total_calls': 0, 'completed_calls': 0, 'recorded_calls': 0, 'missing_audio_completed': 0, 'formatted_talk_time': '00m 00s'}) -%}
+        {%- set stats = clerk_stats_map.get(dev.user_id, {'total_calls': 0, 'incoming_calls': 0, 'outgoing_calls': 0, 'completed_calls': 0, 'recorded_calls': 0, 'missing_audio_completed': 0, 'formatted_talk_time': '00m 00s'}) -%}
         <tr class="{{ 'table-active' if selected_clerk_id == dev.user_id else '' }}">
           <td class="align-middle">
             <div><strong>{{ dev.user.display_name if dev.user else '-' }}</strong></div>
@@ -136,8 +140,12 @@
               {{ dev.paired_at.strftime('%b %d, %Y %H:%M') }}
             {% else %}-{% endif %}
           </td>
-          <td class="align-middle text-center text-monospace">
-            <strong>{{ stats.completed_calls }}</strong> / {{ stats.total_calls }}
+          <td class="align-middle text-center text-monospace small">
+            <span class="text-primary" title="{{ _('Outgoing Web Calls') }}">&nearr;{{ stats.outgoing_calls }}</span>
+            /
+            <span class="text-info" title="{{ _('Incoming Calls') }}">&swarr;{{ stats.incoming_calls }}</span>
+            /
+            <strong>{{ stats.total_calls }}</strong>
           </td>
           <td class="align-middle text-center">
             <span class="badge badge-pill {{ 'badge-success' if stats.recorded_calls > 0 else 'badge-secondary' }}">
@@ -183,51 +191,81 @@
 <!-- Call Recordings & Playback Audit Section -->
 <div class="card" id="recordings-section">
   <div class="card-header">
-    <h5 class="mb-0"><i class="fa fa-headphones mr-2"></i>{{ _('Call Recordings & Call Log Audit') }}</h5>
+    <h5 class="mb-0"><i class="fa fa-headphones mr-2"></i>{{ _('Incoming & Outgoing Call Recordings Audit') }}</h5>
   </div>
   <div class="card-body bg-light border-bottom py-3">
-    <form method="GET" action="{{ url_for('companioncalls.index') }}#recordings-section" class="form-row align-items-end">
+    <form method="GET" action="{{ url_for('companioncalls.index') }}#recordings-section">
       <input type="hidden" name="devices" value="{{ device_scope }}" />
-      <div class="col-md-3 mb-2">
-        <label class="small font-weight-bold mb-1" for="filterClerk">{{ _('Clerk') }}</label>
-        <select id="filterClerk" name="clerk_id" class="form-control form-control-sm custom-select">
-          <option value="">{{ _('All Clerks') }}</option>
-          {% for clerk in clerk_options %}
-          <option value="{{ clerk.id }}" {% if selected_clerk_id == clerk.id %}selected{% endif %}>
-            {{ clerk.display_name }} ({{ clerk.email }})
-          </option>
-          {% endfor %}
-        </select>
+      <div class="form-row align-items-end">
+        <div class="col-md-3 mb-2">
+          <label class="small font-weight-bold mb-1" for="filterClerk">{{ _('Clerk Account') }}</label>
+          <select id="filterClerk" name="clerk_id" class="form-control form-control-sm custom-select">
+            <option value="">{{ _('All Clerks') }}</option>
+            {% for clerk in clerk_options %}
+            <option value="{{ clerk.id }}" {% if selected_clerk_id == clerk.id %}selected{% endif %}>
+              {{ clerk.display_name }} ({{ clerk.email }})
+            </option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-2 mb-2">
+          <label class="small font-weight-bold mb-1" for="filterDirection">{{ _('Call Direction') }}</label>
+          <select id="filterDirection" name="direction" class="form-control form-control-sm custom-select">
+            <option value="" {% if not selected_direction %}selected{% endif %}>{{ _('All Directions') }}</option>
+            <option value="INCOMING" {% if selected_direction == 'INCOMING' %}selected{% endif %}>{{ _('Incoming') }}</option>
+            <option value="OUTGOING" {% if selected_direction == 'OUTGOING' %}selected{% endif %}>{{ _('Outgoing (Web)') }}</option>
+            <option value="MISSED" {% if selected_direction == 'MISSED' %}selected{% endif %}>{{ _('Missed Incoming') }}</option>
+          </select>
+        </div>
+        <div class="col-md-2 mb-2">
+          <label class="small font-weight-bold mb-1" for="filterCallerMatch">{{ _('Caller Match') }}</label>
+          <select id="filterCallerMatch" name="caller_match" class="form-control form-control-sm custom-select">
+            <option value="" {% if not selected_caller_match %}selected{% endif %}>{{ _('All Callers') }}</option>
+            <option value="matched" {% if selected_caller_match == 'matched' %}selected{% endif %}>{{ _('Matched Observer') }}</option>
+            <option value="unmatched" {% if selected_caller_match == 'unmatched' %}selected{% endif %}>{{ _('Unmatched Caller') }}</option>
+          </select>
+        </div>
+        <div class="col-md-2 mb-2">
+          <label class="small font-weight-bold mb-1" for="filterStatus">{{ _('Call Status') }}</label>
+          <select id="filterStatus" name="status" class="form-control form-control-sm custom-select">
+            <option value="" {% if not selected_status %}selected{% endif %}>{{ _('All Statuses') }}</option>
+            <option value="COMPLETED" {% if selected_status == 'COMPLETED' %}selected{% endif %}>{{ _('Completed') }}</option>
+            <option value="MISSED" {% if selected_status == 'MISSED' %}selected{% endif %}>{{ _('Missed') }}</option>
+            <option value="NO_ANSWER" {% if selected_status == 'NO_ANSWER' %}selected{% endif %}>{{ _('No Answer') }}</option>
+            <option value="FAILED" {% if selected_status == 'FAILED' %}selected{% endif %}>{{ _('Failed') }}</option>
+            <option value="INITIATED" {% if selected_status == 'INITIATED' %}selected{% endif %}>{{ _('Initiated') }}</option>
+          </select>
+        </div>
+        <div class="col-md-3 mb-2">
+          <label class="small font-weight-bold mb-1" for="filterAudio">{{ _('Recording Filter') }}</label>
+          <select id="filterAudio" name="audio" class="form-control form-control-sm custom-select">
+            <option value="" {% if not selected_audio %}selected{% endif %}>{{ _('All') }}</option>
+            <option value="with_audio" {% if selected_audio == 'with_audio' %}selected{% endif %}>{{ _('With Audio Recording') }}</option>
+            <option value="missing_audio" {% if selected_audio == 'missing_audio' %}selected{% endif %}>{{ _('Completed Missing Audio') }}</option>
+          </select>
+        </div>
       </div>
-      <div class="col-md-2 mb-2">
-        <label class="small font-weight-bold mb-1" for="filterStatus">{{ _('Call Status') }}</label>
-        <select id="filterStatus" name="status" class="form-control form-control-sm custom-select">
-          <option value="" {% if not selected_status %}selected{% endif %}>{{ _('All Calls') }}</option>
-          <option value="COMPLETED" {% if selected_status == 'COMPLETED' %}selected{% endif %}>{{ _('Completed') }}</option>
-          <option value="NO_ANSWER" {% if selected_status == 'NO_ANSWER' %}selected{% endif %}>{{ _('No Answer') }}</option>
-          <option value="FAILED" {% if selected_status == 'FAILED' %}selected{% endif %}>{{ _('Failed') }}</option>
-          <option value="INITIATED" {% if selected_status == 'INITIATED' %}selected{% endif %}>{{ _('Initiated') }}</option>
-        </select>
-      </div>
-      <div class="col-md-2 mb-2">
-        <label class="small font-weight-bold mb-1" for="filterAudio">{{ _('Recording Filter') }}</label>
-        <select id="filterAudio" name="audio" class="form-control form-control-sm custom-select">
-          <option value="" {% if not selected_audio %}selected{% endif %}>{{ _('All') }}</option>
-          <option value="with_audio" {% if selected_audio == 'with_audio' %}selected{% endif %}>{{ _('With Audio Recording') }}</option>
-          <option value="missing_audio" {% if selected_audio == 'missing_audio' %}selected{% endif %}>{{ _('Completed Missing Audio') }}</option>
-        </select>
-      </div>
-      <div class="col-md-3 mb-2">
-        <label class="small font-weight-bold mb-1" for="filterQuery">{{ _('Search Observer / Phone / #Submission') }}</label>
-        <input type="text" id="filterQuery" name="q" value="{{ search_q }}" class="form-control form-control-sm" placeholder="{{ _('e.g. 0911... or #124') }}" />
-      </div>
-      <div class="col-md-2 mb-2 d-flex">
-        <button type="submit" class="btn btn-sm btn-primary mr-2 flex-fill">
-          <i class="fa fa-filter mr-1"></i>{{ _('Filter') }}
-        </button>
-        <a href="{{ url_for('companioncalls.index', devices=device_scope) }}#recordings-section" class="btn btn-sm btn-outline-secondary">
-          {{ _('Reset') }}
-        </a>
+      <div class="form-row align-items-end">
+        <div class="col-md-2 mb-2">
+          <label class="small font-weight-bold mb-1" for="filterDateFrom">{{ _('From Date') }}</label>
+          <input type="date" id="filterDateFrom" name="date_from" value="{{ date_from_str }}" class="form-control form-control-sm" />
+        </div>
+        <div class="col-md-2 mb-2">
+          <label class="small font-weight-bold mb-1" for="filterDateTo">{{ _('To Date') }}</label>
+          <input type="date" id="filterDateTo" name="date_to" value="{{ date_to_str }}" class="form-control form-control-sm" />
+        </div>
+        <div class="col-md-5 mb-2">
+          <label class="small font-weight-bold mb-1" for="filterQuery">{{ _('Search Clerk / Observer / Caller Phone / #Submission') }}</label>
+          <input type="text" id="filterQuery" name="q" value="{{ search_q }}" class="form-control form-control-sm" placeholder="{{ _('e.g. 0911... or +2517... or #124') }}" />
+        </div>
+        <div class="col-md-3 mb-2 d-flex">
+          <button type="submit" class="btn btn-sm btn-primary mr-2 flex-fill">
+            <i class="fa fa-filter mr-1"></i>{{ _('Apply Filters') }}
+          </button>
+          <a href="{{ url_for('companioncalls.index', devices=device_scope) }}#recordings-section" class="btn btn-sm btn-outline-secondary">
+            {{ _('Reset') }}
+          </a>
+        </div>
       </div>
     </form>
   </div>
@@ -238,9 +276,9 @@
         <tr>
           <th>{{ _('Timestamp') }}</th>
           <th>{{ _('Clerk') }}</th>
-          <th>{{ _('Observer & Phone') }}</th>
+          <th class="text-center">{{ _('Direction & Status') }}</th>
+          <th>{{ _('Caller / Observer & Location') }}</th>
           <th>{{ _('Submission') }}</th>
-          <th class="text-center">{{ _('Status') }}</th>
           <th class="text-right">{{ _('Duration') }}</th>
           <th style="min-width: 310px;">{{ _('Listen / Download Recording') }}</th>
         </tr>
@@ -248,6 +286,7 @@
       <tbody>
         {% for call in calls_pager.items %}
         {%- set ts = call.effective_timestamp -%}
+        {%- set direction = call.resolved_direction -%}
         <tr>
           <td class="align-middle small text-monospace">
             {% if ts %}
@@ -261,18 +300,47 @@
             <div class="small text-muted text-monospace">{{ call.user.email }}</div>
             {% endif %}
           </td>
-          <td class="align-middle">
-            <div>
-              {% if call.participant_id %}
-                <a href="{{ url_for('participants.participant_edit', id=call.participant_id) }}">
-                  {{ call.resolved_observer_name or _('Observer') }}
-                </a>
+          <td class="align-middle text-center">
+            <div class="mb-1">
+              {% if direction == 'INCOMING' %}
+                <span class="badge badge-info">&swarr; {{ _('Incoming') }}</span>
+              {% elif direction == 'OUTGOING_WEB' %}
+                <span class="badge badge-primary">&nearr; {{ _('Outgoing') }}</span>
               {% else %}
-                {{ call.resolved_observer_name or _('Observer') }}
+                <span class="badge badge-light border">{{ _('Note') }}</span>
               {% endif %}
             </div>
+            <div>
+              {% if call.status == 'COMPLETED' %}
+                <span class="badge badge-pill badge-success">{{ _('Completed') }}</span>
+              {% elif call.status == 'MISSED' %}
+                <span class="badge badge-pill badge-warning">{{ _('Missed') }}</span>
+              {% elif call.status == 'INITIATED' %}
+                <span class="badge badge-pill badge-info">{{ _('Initiated') }}</span>
+              {% elif call.status == 'NO_ANSWER' %}
+                <span class="badge badge-pill badge-warning">{{ _('No Answer') }}</span>
+              {% elif call.status == 'FAILED' %}
+                <span class="badge badge-pill badge-danger">{{ _('Failed') }}</span>
+              {% endif %}
+            </div>
+          </td>
+          <td class="align-middle">
+            {% if call.participant_id %}
+              <div>
+                <a href="{{ url_for('participants.participant_edit', id=call.participant_id) }}">
+                  <strong>{{ call.resolved_observer_name or _('Observer') }}</strong>
+                </a>
+              </div>
+              {% if call.participant and call.participant.location %}
+                <div class="small text-muted"><i class="fa fa-map-marker mr-1"></i>{{ call.participant.location.name }}</div>
+              {% endif %}
+            {% else %}
+              <div>
+                <span class="badge badge-warning text-dark">{{ _('Unmatched Caller') }}</span>
+              </div>
+            {% endif %}
             {% if call.resolved_phone_number %}
-            <div class="small text-muted text-monospace">{{ call.resolved_phone_number }}</div>
+              <div class="small text-muted text-monospace mt-1"><i class="fa fa-phone mr-1"></i>{{ call.resolved_phone_number }}</div>
             {% endif %}
           </td>
           <td class="align-middle text-monospace small">
@@ -283,19 +351,6 @@
               </a>
             {% else %}
               <span class="text-muted">-</span>
-            {% endif %}
-          </td>
-          <td class="align-middle text-center">
-            {% if call.status == 'COMPLETED' %}
-              <span class="badge badge-pill badge-success">{{ _('Completed') }}</span>
-            {% elif call.status == 'INITIATED' %}
-              <span class="badge badge-pill badge-info">{{ _('Initiated') }}</span>
-            {% elif call.status == 'NO_ANSWER' %}
-              <span class="badge badge-pill badge-warning">{{ _('No Answer') }}</span>
-            {% elif call.status == 'FAILED' %}
-              <span class="badge badge-pill badge-danger">{{ _('Failed') }}</span>
-            {% else %}
-              <span class="badge badge-pill badge-secondary">{{ _('Note') }}</span>
             {% endif %}
           </td>
           <td class="align-middle text-right text-monospace">
@@ -341,12 +396,12 @@
     <nav aria-label="Call recordings pagination">
       <ul class="pagination pagination-sm mb-0">
         <li class="page-item {% if not calls_pager.has_prev %}disabled{% endif %}">
-          <a class="page-link" href="{{ url_for('companioncalls.index', devices=device_scope, clerk_id=selected_clerk_id, status=selected_status, audio=selected_audio, q=search_q, page=calls_pager.prev_num) if calls_pager.has_prev else '#' }}#recordings-section">
+          <a class="page-link" href="{{ url_for('companioncalls.index', devices=device_scope, clerk_id=selected_clerk_id, direction=selected_direction, caller_match=selected_caller_match, status=selected_status, audio=selected_audio, date_from=date_from_str, date_to=date_to_str, q=search_q, page=calls_pager.prev_num) if calls_pager.has_prev else '#' }}#recordings-section">
             &laquo; {{ _('Prev') }}
           </a>
         </li>
         <li class="page-item {% if not calls_pager.has_next %}disabled{% endif %}">
-          <a class="page-link" href="{{ url_for('companioncalls.index', devices=device_scope, clerk_id=selected_clerk_id, status=selected_status, audio=selected_audio, q=search_q, page=calls_pager.next_num) if calls_pager.has_next else '#' }}#recordings-section">
+          <a class="page-link" href="{{ url_for('companioncalls.index', devices=device_scope, clerk_id=selected_clerk_id, direction=selected_direction, caller_match=selected_caller_match, status=selected_status, audio=selected_audio, date_from=date_from_str, date_to=date_to_str, q=search_q, page=calls_pager.next_num) if calls_pager.has_next else '#' }}#recordings-section">
             {{ _('Next') }} &raquo;
           </a>
         </li>
@@ -361,7 +416,6 @@
 {{ super() }}
 <script type="text/javascript">
   (function () {
-    // Format relative "Last seen" timestamps using Moment.js bundled in admin/base.html
     if (window.moment) {
       document.querySelectorAll('.js-rel-time').forEach(function (el) {
         var iso = el.getAttribute('data-iso');
@@ -374,7 +428,6 @@
       });
     }
 
-    // Pause any other playing row audio when a new recording is played
     var players = document.querySelectorAll('audio.js-admin-audio');
     players.forEach(function (player) {
       player.addEventListener('play', function () {

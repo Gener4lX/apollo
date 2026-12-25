@@ -1,8 +1,18 @@
+{% macro render_call_direction_badge(direction) -%}
+  {%- if direction == 'INCOMING' -%}
+    <span class="badge badge-info mr-1">&swarr; {{ _('Incoming') }}</span>
+  {%- elif direction == 'OUTGOING_WEB' -%}
+    <span class="badge badge-primary mr-1">&nearr; {{ _('Outgoing') }}</span>
+  {%- endif -%}
+{%- endmacro %}
+
 {% macro render_call_status_badge(status) -%}
   {%- if status == 'COMPLETED' -%}
     <span class="badge badge-pill badge-success">{{ _('Completed') }}</span>
   {%- elif status == 'INITIATED' -%}
     <span class="badge badge-pill badge-info"><i class="fa fa-spinner fa-spin mr-1"></i>{{ _('Initiated') }}</span>
+  {%- elif status == 'MISSED' -%}
+    <span class="badge badge-pill badge-warning">{{ _('Missed') }}</span>
   {%- elif status == 'NO_ANSWER' -%}
     <span class="badge badge-pill badge-warning">{{ _('No Answer') }}</span>
   {%- elif status == 'FAILED' -%}
@@ -95,6 +105,7 @@
             {%- else %}-{%- endif %}
           </td>
           <td class="align-middle text-center">
+            {{ render_call_direction_badge(call.resolved_direction) }}
             {{ render_call_status_badge(call.status) }}
           </td>
           <td class="align-middle text-right text-monospace">
@@ -218,11 +229,22 @@
     return div.innerHTML;
   }
 
+  function directionBadgeHtml(direction) {
+    if (direction === 'INCOMING') {
+      return '<span class="badge badge-info mr-1">&swarr; Incoming</span> ';
+    } else if (direction === 'OUTGOING_WEB') {
+      return '<span class="badge badge-primary mr-1">&nearr; Outgoing</span> ';
+    }
+    return '';
+  }
+
   function statusBadgeHtml(status) {
     if (status === 'COMPLETED') {
       return '<span class="badge badge-pill badge-success">Completed</span>';
     } else if (status === 'INITIATED') {
       return '<span class="badge badge-pill badge-info"><i class="fa fa-spinner fa-spin mr-1"></i>Initiated</span>';
+    } else if (status === 'MISSED') {
+      return '<span class="badge badge-pill badge-warning">Missed</span>';
     } else if (status === 'NO_ANSWER') {
       return '<span class="badge badge-pill badge-warning">No Answer</span>';
     } else if (status === 'FAILED') {
@@ -286,7 +308,7 @@
       '<td class="align-middle">' + clerkLine + '</td>' +
       '<td class="align-middle">' + obsLine + '</td>' +
       '<td class="align-middle text-monospace small"><div>' + escapeHtml(tsParts.date) + '</div><div class="text-muted">' + escapeHtml(tsParts.time) + '</div></td>' +
-      '<td class="align-middle text-center">' + statusBadgeHtml(call.status) + '</td>' +
+      '<td class="align-middle text-center">' + directionBadgeHtml(call.call_direction) + statusBadgeHtml(call.status) + '</td>' +
       '<td class="align-middle text-right text-monospace">' + escapeHtml(call.formatted_duration || '-') + '</td>' +
       '<td class="align-middle">' + mediaHtml + '</td>' +
       '</tr>';
