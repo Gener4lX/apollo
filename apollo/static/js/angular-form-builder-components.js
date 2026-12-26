@@ -78,7 +78,7 @@
             <label class="control-label">{{expectedValueLabel}}</label>
             <input type="text" ng-model="expected" class="form-control" />
           </div>
-          <div class="form-group mb-2" ng-show="subtype == 'integer'">
+          <div class="form-group mb-2">
             <div class="custom-control custom-checkbox">
               <input type="checkbox" class="custom-control-input" id="fb_tally_{{id}}" ng-model="enable_tally" />
               <label class="custom-control-label" for="fb_tally_{{id}}">{{enableTallyLabel}}</label>
@@ -101,6 +101,7 @@
         description: i18n.gettext("Single Choice Question"),
         placeholder: "",
         required: false,
+        enable_tally: false,
         options: [i18n.gettext("Option 1"), i18n.gettext("Option 2")],
         template:
         `<div class="form-group row">
@@ -131,6 +132,12 @@
             <label class="control-label">{{analysisLabel}}</label>
             <select ng-model="analysis" ng-options="obj.value as obj.option for obj in getAnalysisOptions('radio', null)" class="form-control custom-select"></select>
           </div>
+          <div class="form-group mb-2">
+            <div class="custom-control custom-checkbox">
+              <input type="checkbox" class="custom-control-input" id="fb_tally_{{id}}" ng-model="enable_tally" />
+              <label class="custom-control-label" for="fb_tally_{{id}}">{{enableTallyLabel}}</label>
+            </div>
+          </div>
           <div class="form-group mb-2" ng-if="validationOptions.length > 0">
             <label class="control-label">{{validationLabel}}</label>
             <select ng-model="$parent.validation" class="form-control custom-select" ng-options="option.rule as option.label for option in validationOptions"></select>
@@ -148,6 +155,7 @@
         description: i18n.gettext("Yes/No Question"),
         placeholder: "",
         required: false,
+        enable_tally: false,
         options: [i18n.gettext("Yes"), i18n.gettext("No")],
         template:
           `<div class="form-group row">
@@ -178,6 +186,12 @@
             <label class="control-label">{{analysisLabel}}</label>
             <select ng-model="analysis" ng-options="obj.value as obj.option for obj in getAnalysisOptions('yesno', null)" class="form-control custom-select"></select>
           </div>
+          <div class="form-group mb-2">
+            <div class="custom-control custom-checkbox">
+              <input type="checkbox" class="custom-control-input" id="fb_tally_{{id}}" ng-model="enable_tally" />
+              <label class="custom-control-label" for="fb_tally_{{id}}">{{enableTallyLabel}}</label>
+            </div>
+          </div>
           <div class="form-group mb-2" ng-if="validationOptions.length > 0">
             <label class="control-label">{{validationLabel}}</label>
             <select ng-model="$parent.validation" class="form-control custom-select" ng-options="option.rule as option.label for option in validationOptions"></select>
@@ -196,6 +210,7 @@
         description: i18n.gettext("Multiple Choice Question"),
         placeholder: "",
         required: false,
+        enable_tally: false,
         options: [i18n.gettext("Option 1"), i18n.gettext("Option 2")],
         arrayToText: true,
         template:
@@ -227,6 +242,12 @@
             <label class="control-label">{{analysisLabel}}</label>
             <select ng-model="analysis" ng-options="obj.value as obj.option for obj in getAnalysisOptions('checkbox', null)" class="form-control custom-select"></select>
           </div>
+          <div class="form-group mb-2">
+            <div class="custom-control custom-checkbox">
+              <input type="checkbox" class="custom-control-input" id="fb_tally_{{id}}" ng-model="enable_tally" />
+              <label class="custom-control-label" for="fb_tally_{{id}}">{{enableTallyLabel}}</label>
+            </div>
+          </div>
           <div class="form-group mb-2 mt-4 text-right">
             <input type="button" ng-click="popover.remove($event)" class="btn btn-danger mr-1" value="{{deleteLabel}}"/>
             <input type="button" ng-click="popover.cancel($event)" class="btn btn-secondary mr-1" value="{{cancelLabel}}"/>
@@ -241,6 +262,7 @@
         description: i18n.gettext("Text Question"),
         placeholder: "",
         required: false,
+        enable_tally: false,
         template:
         `<div class="form-group row">
           <label for="{{label}}" class="col-3 control-label text-right mt-1" ng-class="{'fb-required':required}">{{label}}</label>
@@ -263,6 +285,12 @@
             <label class="control-label">{{analysisLabel}}</label>
             <select ng-model="analysis" ng-options="obj.value as obj.option for obj in getAnalysisOptions('textarea', null)" class="form-control custom-select"></select>
           </div>
+          <div class="form-group mb-2">
+            <div class="custom-control custom-checkbox">
+              <input type="checkbox" class="custom-control-input" id="fb_tally_{{id}}" ng-model="enable_tally" />
+              <label class="custom-control-label" for="fb_tally_{{id}}">{{enableTallyLabel}}</label>
+            </div>
+          </div>
           <div class="form-group mb-2" ng-if="validationOptions.length > 0">
             <label class="control-label">{{validationLabel}}</label>
             <select ng-model="$parent.validation" class="form-control custom-select" ng-options="option.rule as option.label for option in validationOptions"></select>
@@ -281,6 +309,7 @@
         description: i18n.gettext("Image Attachment"),
         placeholder: "",
         required: false,
+        enable_tally: false,
         template:
         `<div class="form-group row">
           <label for="{{label}}" class="col-3 control-label text-right mt-1" ng-class="{'fb-required':required}">{{label}}</label>
@@ -302,6 +331,12 @@
           <div class="form-group mb-2">
             <label class="control-label">{{analysisLabel}}</label>
             <select ng-model="analysis" ng-options="obj.value as obj.option for obj in getAnalysisOptions('image', null)" class="form-control custom-select"></select>
+          </div>
+          <div class="form-group mb-2">
+            <div class="custom-control custom-checkbox">
+              <input type="checkbox" class="custom-control-input" id="fb_tally_{{id}}" ng-model="enable_tally" />
+              <label class="custom-control-label" for="fb_tally_{{id}}">{{enableTallyLabel}}</label>
+            </div>
           </div>
           <div class="form-group mb-2" ng-if="validationOptions.length > 0">
             <label class="control-label">{{validationLabel}}</label>
