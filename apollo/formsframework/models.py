@@ -118,6 +118,19 @@ class Form(Resource):
             updated.pop("incident_form_id", None)
         self.data = updated
 
+    @property
+    def require_gps(self) -> bool:
+        return bool((self.data or {}).get("require_gps", False))
+
+    @require_gps.setter
+    def require_gps(self, value: bool):
+        updated = dict(self.data or {})
+        if bool(value):
+            updated["require_gps"] = True
+        else:
+            updated.pop("require_gps", None)
+        self.data = updated
+
     def _populate_field_cache(self):
         if self.data:
             self._field_cache = {f["tag"]: f for g in self.data.get("groups", []) for f in g.get("fields", [])}

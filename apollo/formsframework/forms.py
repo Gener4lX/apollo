@@ -444,6 +444,10 @@ class FormForm(SecureForm):
         choices=[("", "")],
         description=_("Optional: Incident form opened in the PWA when a checklist answer is flagged by QA."),
     )
+    require_gps = wtforms.BooleanField(
+        _("Require GPS Location"),
+        description=_("When enabled, the DEOW mobile app requires GPS location to be turned on before submitting."),
+    )
     show_map = wtforms.BooleanField(
         _("Show Map View"), description=_("Whether to display the map view for submissions or not.")
     )  # noqa

@@ -241,19 +241,22 @@ def checklist_qa_status(uuid):
 @jwt_required()
 def submission():
     """Process a submission."""
-    try:
-        request_data = json.loads(request.form.get("submission"))
-    except Exception:
+    request_data = None
+    if request.form and request.form.get("submission"):
+        try:
+            request_data = json.loads(request.form.get("submission"))
+        except Exception:
+            request_data = None
+    elif request.is_json:
+        request_data = request.get_json(silent=True)
+
+    if not isinstance(request_data, dict):
         response_body = {"message": gettext("Invalid data sent"), "status": "error"}
 
         response = jsonify(response_body)
         response.status_code = HTTPStatus.BAD_REQUEST
         return response
 
-    form_id = request_data.get("form")
-    form_serial = request_data.get("serial")
-    payload = request_data.get("data")
-    raw_linked_flag = request_data.get("linked_flag")
     participant_uuid = get_jwt_identity()
 
     try:
@@ -264,6 +267,27 @@ def submission():
         response = jsonify(response_body)
         response.status_code = HTTPStatus.BAD_REQUEST
         return response
+
+    return process_participant_submission(participant, request_data, request.files)
+
+
+def process_participant_submission(participant: Participant, request_data: dict, files):
+    """Validate and persist a checklist, survey, or incident submission for ``participant``."""
+    form_id = request_data.get("form")
+    form_serial = request_data.get("serial")
+    payload = request_data.get("data")
+    if not isinstance(payload, dict):
+        response_body = {"message": gettext("Invalid data sent"), "status": "error"}
+        response = jsonify(response_body)
+        response.status_code = HTTPStatus.BAD_REQUEST
+        return response
+    raw_linked_flag = request_data.get("linked_flag")
+    raw_client_sub_id = request_data.get("client_submission_id")
+    client_submission_id = (
+        str(raw_client_sub_id).strip()[:128]
+        if isinstance(raw_client_sub_id, str) and raw_client_sub_id.strip()
+        else None
+    )
 
     linked_checklist_event = None
     form = filter_form(form_id)
@@ -524,7 +548,7 @@ def submission():
                 )
 
             existing_linked_incident = None
-            if linked_flag is not None:
+            if linked_flag is not None or client_submission_id is not None:
                 candidate_incidents = (
                     Submission.query.filter_by(
                         participant_id=participant.id,
@@ -536,8 +560,14 @@ def submission():
                     .all()
                 )
                 for cand in candidate_incidents:
-                    cand_link = (cand.extra_data or {}).get("linked_flag")
-                    if same_linked_flag(cand_link, linked_flag):
+                    cand_extra = cand.extra_data or {}
+                    if linked_flag is not None and same_linked_flag(cand_extra.get("linked_flag"), linked_flag):
+                        existing_linked_incident = cand
+                        break
+                    if (
+                        client_submission_id is not None
+                        and cand_extra.get("client_submission_id") == client_submission_id
+                    ):
                         existing_linked_incident = cand
                         break
 
@@ -553,8 +583,16 @@ def submission():
                     submission.location = target_location
                 if not submission.incident_description and auto_desc:
                     submission.incident_description = auto_desc
+                if client_submission_id is not None:
+                    merged_extra = dict(submission.extra_data or {})
+                    merged_extra["client_submission_id"] = client_submission_id
+                    submission.extra_data = merged_extra
             else:
-                initial_extra = {"linked_flag": linked_flag} if linked_flag is not None else {}
+                initial_extra = {}
+                if linked_flag is not None:
+                    initial_extra["linked_flag"] = linked_flag
+                if client_submission_id is not None:
+                    initial_extra["client_submission_id"] = client_submission_id
                 submission = Submission(
                     submission_type="O",
                     form=form,
@@ -602,7 +640,7 @@ def submission():
     attachments = []
     deleted_attachments = []
     collected_uploads = set()
-    for tag, wrapper in request.files.items():
+    for tag, wrapper in (files.items() if files else []):
         if tag not in form.tags:
             continue
         original_field_data = submission.data.get(tag)
