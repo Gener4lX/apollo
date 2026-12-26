@@ -60,6 +60,7 @@
         $scope.nullValueLabel = i18n.gettext('Null Value');
         $scope.typeLabel = i18n.gettext('Type');
         $scope.expectedValueLabel = i18n.gettext('Expected Value (Optional)');
+        $scope.enableTallyLabel = i18n.gettext('Enable Tally Counter (Mobile App)');
         $scope.validationLabel = i18n.gettext('Validation');
 
         $scope.subtypeOptions = [
@@ -80,7 +81,7 @@
           }
         };
         $scope.optionsText = formObject.options.join('\n');
-        $scope.$watch('[label, description, placeholder, required, min, max, null_value, options, validation, analysis, subtype, expected]', function() {
+        $scope.$watch('[label, description, placeholder, required, min, max, null_value, options, validation, analysis, subtype, expected, enable_tally]', function() {
           formObject.label = $scope.label;
           formObject.description = $scope.description;
           formObject.placeholder = $scope.placeholder;
@@ -92,6 +93,7 @@
           formObject.analysis = $scope.analysis;
           formObject.subtype = $scope.subtype;
           formObject.expected = $scope.expected;
+          formObject.enable_tally = Boolean($scope.enable_tally);
           return formObject.validation = $scope.validation;
         }, true);
         $scope.$watch('optionsText', function(text) {
@@ -132,7 +134,8 @@
             null_value: $scope.null_value,
             analysis: $scope.analysis,
             subtype: $scope.subtype,
-            expected: $scope.expected
+            expected: $scope.expected,
+            enable_tally: $scope.enable_tally
           };
         },
         rollback: function() {
@@ -154,6 +157,7 @@
           $scope.analysis = this.model.analysis;
           $scope.subtype = this.model.subtype;
           $scope.expected = this.model.expected;
+          $scope.enable_tally = this.model.enable_tally;
           return $scope.validation = this.model.validation;
         }
       };
@@ -1096,6 +1100,7 @@
         analysis: (_ref13 = component.analysis) != null ? _ref13 : '',
         subtype: (_ref14 = component.subtype) != null ? _ref14 : '',
         expected: (_ref15 = component.expected) != null ? _ref15 : '',
+        enable_tally: Boolean(component.enable_tally),
         template: component.template,
         templateUrl: component.templateUrl,
         popoverTemplate: component.popoverTemplate,
@@ -1134,7 +1139,8 @@
         null_value: (_ref10 = formObject.null_value) != null ? _ref10 : component.null_value,
         analysis: (_ref11 = formObject.analysis) != null ? _ref11 : component.analysis,
         subtype: (_ref12 = formObject.subtype) != null ? _ref12 : component.subtype,
-        expected: (_ref13 = formObject.expected) != null ? _ref13 : component.expected
+        expected: (_ref13 = formObject.expected) != null ? _ref13 : component.expected,
+        enable_tally: formObject.enable_tally != null ? Boolean(formObject.enable_tally) : Boolean(component.enable_tally)
       };
       return result;
     };

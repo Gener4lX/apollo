@@ -382,6 +382,7 @@ class FormBuilderSerializer(object):
             data["min"] = field.get("min", 0)
             data["max"] = field.get("max", 9999)
             data["null_value"] = field.get("null_value", None)
+            data["enable_tally"] = bool(field.get("enable_tally", False))
         elif field_type in ("select", "multiselect"):
             sorted_options = sorted(field["options"].items(), key=itemgetter(1))
             data["options"] = [opt[0] for opt in sorted_options]
@@ -474,6 +475,9 @@ class FormBuilderSerializer(object):
                             field["expected"] = int(f["expected"])
                         except (TypeError, ValueError):
                             pass
+
+                    if bool(f.get("enable_tally")):
+                        field["enable_tally"] = True
                 else:
                     field["type"] = "string"
             elif f["component"] == "image":

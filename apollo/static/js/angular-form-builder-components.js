@@ -35,6 +35,7 @@
         null_value: "",
         subtype: 'integer',
         expected: 0,
+        enable_tally: false,
         template:
         `<div class="form-group row">
           <label for="{{label}}" class="col-3 control-label text-right mt-1" ng-class="{'fb-required':required}">{{label}}</label>
@@ -76,6 +77,12 @@
           <div class="form-group mb-2" ng-show="analysis == 'bucket'">
             <label class="control-label">{{expectedValueLabel}}</label>
             <input type="text" ng-model="expected" class="form-control" />
+          </div>
+          <div class="form-group mb-2" ng-show="subtype == 'integer'">
+            <div class="custom-control custom-checkbox">
+              <input type="checkbox" class="custom-control-input" id="fb_tally_{{id}}" ng-model="enable_tally" />
+              <label class="custom-control-label" for="fb_tally_{{id}}">{{enableTallyLabel}}</label>
+            </div>
           </div>
           <div class="form-group mb-2" ng-if="validationOptions.length > 0">
             <label class="control-label">{{validationLabel}}</label>

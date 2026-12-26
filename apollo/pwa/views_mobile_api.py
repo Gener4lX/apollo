@@ -17,6 +17,7 @@ from apollo.core import csrf
 from apollo.formsframework.api.schema import FormSchema
 from apollo.participants.api.views import _get_existing_submissions, _get_form_data
 from apollo.participants.models import Participant
+from apollo.submissions.models import Submission
 from apollo.pwa.mobile_auth import (
     MobileAuthError,
     extract_bearer_token,
@@ -77,8 +78,46 @@ def _serialize_mobile_form(form, participant: Participant) -> dict:
     return dumped
 
 
+def _filter_assigned_forms_for_participant(forms: list, participant: Participant) -> list:
+    """Keep checklist forms genuinely assigned to ``participant`` when pre-initialized submissions exist."""
+    active_event_ids = [ev.id for ev in participant.participant_set.events if not ev.is_hidden]
+    filtered = []
+    for f in forms:
+        f_type = str(getattr(f.form_type, "code", f.form_type))
+        if f_type != "CHECKLIST" or not active_event_ids:
+            filtered.append(f)
+            continue
+
+        # Check if this checklist has been initialized for specific participants in the event
+        any_initialized = (
+            Submission.query.filter(
+                Submission.form_id == f.id,
+                Submission.event_id.in_(active_event_ids),
+                Submission.submission_type == "O",
+            ).first()
+            is not None
+        )
+        if not any_initialized:
+            filtered.append(f)
+            continue
+
+        assigned_to_this_observer = (
+            Submission.query.filter(
+                Submission.form_id == f.id,
+                Submission.participant_id == participant.id,
+                Submission.submission_type == "O",
+            ).first()
+            is not None
+        )
+        if assigned_to_this_observer:
+            filtered.append(f)
+
+    return filtered
+
+
 def _build_observer_bundle(participant: Participant, include_token: bool = True) -> dict:
-    forms, serials = _get_form_data(participant)
+    raw_forms, serials = _get_form_data(participant)
+    forms = _filter_assigned_forms_for_participant(raw_forms, participant)
     try:
         existing_submissions = _get_existing_submissions(participant)
     except Exception:
