@@ -155,7 +155,7 @@ def main_dashboard(form_id=None):
 
             daily_stratified_progress = get_stratified_daily_progress(query, event, location_type)
     else:
-        group = next((grp for grp in form.data["groups"] if grp["slug"] == group_slug), None)
+        group = next((grp for grp in ((form.data or {}).get("groups") or []) if grp["slug"] == group_slug), None)
         if group is None:
             abort(404)
 

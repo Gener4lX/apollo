@@ -363,7 +363,7 @@ def build_questionnaire(form, data=None):
         "Participant", filters=[partial(filter_participants, form)], validators=[wtforms.validators.data_required()]
     )
 
-    for group in form.data["groups"]:
+    for group in ((form.data or {}).get("groups") or []):
         groupspec = (group["name"], [])
 
         for field in group["fields"]:

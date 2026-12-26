@@ -364,7 +364,7 @@ def export_form(form):
     current_survey_row = 1
     current_choices_row = 1
     current_analysis_row = 1
-    groups = form.data.get("groups")
+    groups = (form.data or {}).get("groups")
     if groups and isinstance(groups, list):
         current_group = None
         for group in groups:

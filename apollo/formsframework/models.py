@@ -116,7 +116,11 @@ class Form(Resource):
                 updated.pop("incident_form_id", None)
         else:
             updated.pop("incident_form_id", None)
-        self.data = updated
+        if updated:
+            updated.setdefault("groups", [])
+            self.data = updated
+        else:
+            self.data = None
 
     @property
     def require_gps(self) -> bool:
@@ -129,7 +133,11 @@ class Form(Resource):
             updated["require_gps"] = True
         else:
             updated.pop("require_gps", None)
-        self.data = updated
+        if updated:
+            updated.setdefault("groups", [])
+            self.data = updated
+        else:
+            self.data = None
 
     def _populate_field_cache(self):
         if self.data:
@@ -257,7 +265,7 @@ class Form(Resource):
             body.append(grp_element)
 
         if self.data:
-            for group in self.data.get("groups"):
+            for group in (self.data.get("groups") or []):
                 grp_element = E.group(E.label(group["name"]))
                 for field in group["fields"]:
                     data.append(etree.Element(field["tag"]))
@@ -408,7 +416,7 @@ class FormBuilderSerializer(object):
     def serialize(cls, form):
         group_data = []
         if form.data:
-            for group in form.data["groups"]:
+            for group in (form.data.get("groups") or []):
                 group_data.extend(cls.serialize_group(group))
         data = {"fields": group_data}
         return data

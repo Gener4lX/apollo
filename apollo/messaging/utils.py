@@ -101,7 +101,7 @@ def parse_responses(responses_text, form):
     defined in `form`: numeric fields are first matched, then boolean
     fields are.
     '''
-    fields = [fi for group in form.data['groups'] for fi in group['fields']
+    fields = [fi for group in ((form.data or {}).get('groups') or []) for fi in group['fields']
               if fi['type'] != 'comment']
     numeric_fields = [f['tag'] for f in fields if f['type'] != 'boolean']
     boolean_fields = [f['tag'] for f in fields if f['type'] == 'boolean']
@@ -145,8 +145,7 @@ def parse_responses(responses_text, form):
 
 def get_unsent_codes(form, response_keys):
     groups = [
-        g.get('name') for g in form.data.get('groups')
-        if 'groups' in form.data
+        g.get('name') for g in ((form.data or {}).get('groups') or [])
     ]
 
     for group in groups:

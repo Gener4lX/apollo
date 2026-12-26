@@ -711,7 +711,7 @@ def process_participant_submission(participant: Participant, request_data: dict,
     message.save()
 
     posted_fields = []
-    for group in form.data.get("groups"):
+    for group in ((form.data or {}).get("groups") or []):
         group_fields = []
         tags = form.get_group_tags(group["name"])
         for tag in tags:

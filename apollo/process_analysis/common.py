@@ -580,7 +580,7 @@ def generate_incidents_data(data_frame, form, location_root, grouped=True,
 
     if not tags:
         tags = [
-            field['tag'] for group in form.data['groups']
+            field['tag'] for group in ((form.data or {}).get('groups') or [])
             for field in group['fields']
             if field['analysis_type'] != 'N/A'
         ]
@@ -647,7 +647,7 @@ def generate_incidents_data(data_frame, form, location_root, grouped=True,
         sample_summary = []
 
         selected_groups = set()
-        for group in form.data['groups']:
+        for group in ((form.data or {}).get('groups') or []):
             for field in group['fields']:
                 if field['tag'] in tags:
                     selected_groups.add(group)
@@ -691,7 +691,7 @@ def generate_process_data(data_frame, form, location_root, grouped=True,
 
     if not tags:
         tags = [
-            field['tag'] for group in form.data['groups']
+            field['tag'] for group in ((form.data or {}).get('groups') or [])
             for field in group['fields']
             if field['analysis_type'] != 'N/A'
         ]
@@ -746,7 +746,7 @@ def generate_process_data(data_frame, form, location_root, grouped=True,
         sample_summary = []
 
         selected_groups = set()
-        for group in form.data['groups']:
+        for group in ((form.data or {}).get('groups') or []):
             for field in group['fields']:
                 if field['tag'] in tags:
                     selected_groups.add(group)

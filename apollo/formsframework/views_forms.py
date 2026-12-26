@@ -110,6 +110,11 @@ def form_builder(view, id):
     ctx = {"breadcrumbs": breadcrumbs, "form": form}
 
     if request.method == "GET":
+        if isinstance(form.data, dict) and "groups" not in form.data:
+            repaired_data = dict(form.data)
+            repaired_data["groups"] = []
+            form.data = repaired_data
+            form.save()
         ctx["form_data"] = FormBuilderSerializer.serialize(form)
         return view.render(template_name, **ctx)
     else:

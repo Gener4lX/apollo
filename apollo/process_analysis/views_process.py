@@ -194,7 +194,7 @@ def _process_analysis(event, form_id, location_id=None, tag=None):
             context["incidents_summary"] = incidents_summary
 
         detail_visible = False
-        for group in form.data["groups"]:
+        for group in ((form.data or {}).get("groups") or []):
             process_fields = sorted(
                 [field for field in group["fields"] if field["analysis_type"] != "N/A" and field["type"] != "boolean"],
                 key=itemgetter("tag"),
@@ -205,7 +205,7 @@ def _process_analysis(event, form_id, location_id=None, tag=None):
 
         context["detail_visible"] = detail_visible
     else:
-        for group in form.data["groups"]:
+        for group in ((form.data or {}).get("groups") or []):
             process_fields = sorted(
                 [field for field in group["fields"] if field["analysis_type"] != "N/A"], key=itemgetter("tag")
             )

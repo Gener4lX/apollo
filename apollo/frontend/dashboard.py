@@ -170,7 +170,7 @@ def _get_global_coverage(query, form):
     if not (db.session.query(query.exists()).scalar() and form):
         return coverage_list
 
-    groups = form.data["groups"]
+    groups = (form.data or {}).get("groups") or []
     if not groups:
         return coverage_list
 
