@@ -58,7 +58,7 @@
             <label class="control-label">{{minimumLabel}}</label>
             <input type="text" ng-model="min" class="form-control" value="0" />
           </div>
-          <div class="form-group mb-2">amples using assignable expressions include:
+          <div class="form-group mb-2">
             <label class="control-label">{{maximumLabel}}</label>
             <input type="text" ng-model="max" class="form-control" value="9999" />
           </div>
@@ -80,8 +80,8 @@
           </div>
           <div class="form-group mb-2">
             <div class="custom-control custom-checkbox">
-              <input type="checkbox" class="custom-control-input" id="fb_tally_{{id}}" ng-model="enable_tally" />
-              <label class="custom-control-label" for="fb_tally_{{id}}">{{enableTallyLabel}}</label>
+              <input type="checkbox" class="custom-control-input" id="fb_tally_{{$id}}" ng-model="enable_tally" />
+              <label class="custom-control-label" for="fb_tally_{{$id}}">{{enableTallyLabel}}</label>
             </div>
           </div>
           <div class="form-group mb-2" ng-if="validationOptions.length > 0">
@@ -134,8 +134,8 @@
           </div>
           <div class="form-group mb-2">
             <div class="custom-control custom-checkbox">
-              <input type="checkbox" class="custom-control-input" id="fb_tally_{{id}}" ng-model="enable_tally" />
-              <label class="custom-control-label" for="fb_tally_{{id}}">{{enableTallyLabel}}</label>
+              <input type="checkbox" class="custom-control-input" id="fb_tally_{{$id}}" ng-model="enable_tally" />
+              <label class="custom-control-label" for="fb_tally_{{$id}}">{{enableTallyLabel}}</label>
             </div>
           </div>
           <div class="form-group mb-2" ng-if="validationOptions.length > 0">
@@ -188,8 +188,8 @@
           </div>
           <div class="form-group mb-2">
             <div class="custom-control custom-checkbox">
-              <input type="checkbox" class="custom-control-input" id="fb_tally_{{id}}" ng-model="enable_tally" />
-              <label class="custom-control-label" for="fb_tally_{{id}}">{{enableTallyLabel}}</label>
+              <input type="checkbox" class="custom-control-input" id="fb_tally_{{$id}}" ng-model="enable_tally" />
+              <label class="custom-control-label" for="fb_tally_{{$id}}">{{enableTallyLabel}}</label>
             </div>
           </div>
           <div class="form-group mb-2" ng-if="validationOptions.length > 0">
@@ -244,8 +244,8 @@
           </div>
           <div class="form-group mb-2">
             <div class="custom-control custom-checkbox">
-              <input type="checkbox" class="custom-control-input" id="fb_tally_{{id}}" ng-model="enable_tally" />
-              <label class="custom-control-label" for="fb_tally_{{id}}">{{enableTallyLabel}}</label>
+              <input type="checkbox" class="custom-control-input" id="fb_tally_{{$id}}" ng-model="enable_tally" />
+              <label class="custom-control-label" for="fb_tally_{{$id}}">{{enableTallyLabel}}</label>
             </div>
           </div>
           <div class="form-group mb-2 mt-4 text-right">
@@ -287,8 +287,8 @@
           </div>
           <div class="form-group mb-2">
             <div class="custom-control custom-checkbox">
-              <input type="checkbox" class="custom-control-input" id="fb_tally_{{id}}" ng-model="enable_tally" />
-              <label class="custom-control-label" for="fb_tally_{{id}}">{{enableTallyLabel}}</label>
+              <input type="checkbox" class="custom-control-input" id="fb_tally_{{$id}}" ng-model="enable_tally" />
+              <label class="custom-control-label" for="fb_tally_{{$id}}">{{enableTallyLabel}}</label>
             </div>
           </div>
           <div class="form-group mb-2" ng-if="validationOptions.length > 0">
@@ -334,8 +334,8 @@
           </div>
           <div class="form-group mb-2">
             <div class="custom-control custom-checkbox">
-              <input type="checkbox" class="custom-control-input" id="fb_tally_{{id}}" ng-model="enable_tally" />
-              <label class="custom-control-label" for="fb_tally_{{id}}">{{enableTallyLabel}}</label>
+              <input type="checkbox" class="custom-control-input" id="fb_tally_{{$id}}" ng-model="enable_tally" />
+              <label class="custom-control-label" for="fb_tally_{{$id}}">{{enableTallyLabel}}</label>
             </div>
           </div>
           <div class="form-group mb-2" ng-if="validationOptions.length > 0">
