@@ -146,7 +146,7 @@
             {% else %}-{% endif %}
           </td>
           <td class="align-middle text-center text-monospace small">
-            <span class="text-primary" title="{{ _('Outgoing Web Calls') }}">&nearr;{{ stats.outgoing_calls }}</span>
+            <span class="text-primary" title="{{ _('All Outgoing Calls (Web + Phone)') }}">&nearr;{{ stats.outgoing_calls }}</span>
             /
             <span class="text-info" title="{{ _('Incoming Calls') }}">&swarr;{{ stats.incoming_calls }}</span>
             /
@@ -218,7 +218,9 @@
           <select id="filterDirection" name="direction" class="form-control form-control-sm custom-select">
             <option value="" {% if not selected_direction %}selected{% endif %}>{{ _('All Directions') }}</option>
             <option value="INCOMING" {% if selected_direction == 'INCOMING' %}selected{% endif %}>{{ _('Incoming') }}</option>
-            <option value="OUTGOING" {% if selected_direction == 'OUTGOING' %}selected{% endif %}>{{ _('Outgoing (Web)') }}</option>
+            <option value="OUTGOING" {% if selected_direction == 'OUTGOING' %}selected{% endif %}>{{ _('All Outgoing (Web + Phone)') }}</option>
+            <option value="OUTGOING_WEB" {% if selected_direction == 'OUTGOING_WEB' %}selected{% endif %}>{{ _('Outgoing (Web)') }}</option>
+            <option value="OUTGOING_DIRECT" {% if selected_direction == 'OUTGOING_DIRECT' %}selected{% endif %}>{{ _('Outgoing (Phone)') }}</option>
             <option value="MISSED" {% if selected_direction == 'MISSED' %}selected{% endif %}>{{ _('Missed Incoming') }}</option>
           </select>
         </div>
@@ -309,8 +311,10 @@
             <div class="mb-1">
               {% if direction == 'INCOMING' %}
                 <span class="badge badge-info">&swarr; {{ _('Incoming') }}</span>
+              {% elif direction == 'OUTGOING_DIRECT' %}
+                <span class="badge badge-dark">&nearr; {{ _('Outgoing (Phone)') }}</span>
               {% elif direction == 'OUTGOING_WEB' %}
-                <span class="badge badge-primary">&nearr; {{ _('Outgoing') }}</span>
+                <span class="badge badge-primary">&nearr; {{ _('Outgoing (Web)') }}</span>
               {% else %}
                 <span class="badge badge-light border">{{ _('Note') }}</span>
               {% endif %}

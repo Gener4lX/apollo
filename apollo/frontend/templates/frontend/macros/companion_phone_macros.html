@@ -1,8 +1,10 @@
 {% macro render_call_direction_badge(direction) -%}
   {%- if direction == 'INCOMING' -%}
     <span class="badge badge-info mr-1">&swarr; {{ _('Incoming') }}</span>
+  {%- elif direction == 'OUTGOING_DIRECT' -%}
+    <span class="badge badge-dark mr-1">&nearr; {{ _('Outgoing (Phone)') }}</span>
   {%- elif direction == 'OUTGOING_WEB' -%}
-    <span class="badge badge-primary mr-1">&nearr; {{ _('Outgoing') }}</span>
+    <span class="badge badge-primary mr-1">&nearr; {{ _('Outgoing (Web)') }}</span>
   {%- endif -%}
 {%- endmacro %}
 
@@ -253,8 +255,10 @@
   function directionBadgeHtml(direction) {
     if (direction === 'INCOMING') {
       return '<span class="badge badge-info mr-1">&swarr; Incoming</span> ';
+    } else if (direction === 'OUTGOING_DIRECT') {
+      return '<span class="badge badge-dark mr-1">&nearr; Outgoing (Phone)</span> ';
     } else if (direction === 'OUTGOING_WEB') {
-      return '<span class="badge badge-primary mr-1">&nearr; Outgoing</span> ';
+      return '<span class="badge badge-primary mr-1">&nearr; Outgoing (Web)</span> ';
     }
     return '';
   }
