@@ -21,6 +21,7 @@ SHORT_CALL_ALERT_SECONDS = 8
 MISSING_AUDIO_MIN_DURATION_SECONDS = 15
 
 VALID_PHONE_CALL_STATES = frozenset({"READY", "RINGING_INCOMING", "DIALING_OUTGOING", "ON_CALL"})
+VALID_ACTIVE_CALL_DIRECTIONS = frozenset({"INCOMING", "OUTGOING_WEB", "OUTGOING_DIRECT"})
 VALID_NUDGE_SEVERITIES = frozenset({"INFO", "WARNING", "URGENT"})
 VALID_PAGE_KINDS = frozenset({"submission", "submission_list", "qa_list", "dashboard", "other"})
 MAX_TRACKED_TABS_PER_CLERK = 8
@@ -256,7 +257,30 @@ def sanitize_phone_telemetry_payload(payload: Dict[str, Any], now_epoch: float) 
     recordings_folder_name = str(payload.get("recordings_folder_name") or "").strip()[:120]
 
     active_call_phone = str(payload.get("active_call_phone") or "").strip()[:64] or None
-    active_call_direction = str(payload.get("active_call_direction") or "").strip().upper()[:24] or None
+    if active_call_phone and active_call_phone.lower() in (
+        "unknown",
+        "private",
+        "restricted",
+        "anonymous",
+        "-1",
+        "-2",
+    ):
+        active_call_phone = None
+
+    raw_dir = str(payload.get("active_call_direction") or "").strip().upper()[:24]
+    if raw_dir == "OUTGOING":
+        raw_dir = "OUTGOING_WEB"
+    elif raw_dir in ("OUTGOING_PHONE", "DIRECT_OUTGOING"):
+        raw_dir = "OUTGOING_DIRECT"
+    elif raw_dir == "MISSED":
+        raw_dir = "INCOMING"
+
+    active_call_direction: Optional[str] = raw_dir if raw_dir in VALID_ACTIVE_CALL_DIRECTIONS else None
+    if active_call_direction is None:
+        if call_state == "RINGING_INCOMING":
+            active_call_direction = "INCOMING"
+        elif call_state == "DIALING_OUTGOING":
+            active_call_direction = "OUTGOING_WEB"
 
     raw_sub_id = payload.get("active_call_submission_id")
     active_call_submission_id: Optional[int] = None

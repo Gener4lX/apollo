@@ -17,6 +17,7 @@ from sqlalchemy.orm import joinedload
 from apollo import models
 from apollo.calls.helpers import format_duration
 from apollo.calls.models import ClerkDevice, now_naive_utc
+from apollo.calls.monitoring import get_live_phone_states_for_devices
 from apollo.calls.views_calls import unpair_clerk_devices
 from apollo.core import db
 
@@ -80,6 +81,7 @@ class CompanionCallsAdminView(BaseView):
             ClerkDevice.is_active.desc(),
             ClerkDevice.last_seen_at.desc(),
         ).all()
+        live_phone_map = get_live_phone_states_for_devices(deployment.id, paired_devices)
 
         # 2. Per-Clerk Aggregated Call & Recording Metrics
         has_audio_cond = sa.and_(
@@ -271,6 +273,7 @@ class CompanionCallsAdminView(BaseView):
         return self.render(
             "admin/companion_calls.html",
             paired_devices=paired_devices,
+            live_phone_map=live_phone_map,
             clerk_stats_map=clerk_stats_map,
             active_device_count=active_device_count,
             recently_online_count=recently_online_count,

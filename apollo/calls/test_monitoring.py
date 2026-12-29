@@ -64,8 +64,33 @@ class ClerkMonitoringRulesTestCase(unittest.TestCase):
             now,
         )
         self.assertEqual(on_call["phone_call_state"], "ON_CALL")
+        self.assertEqual(on_call["active_call_direction"], "INCOMING")
         self.assertEqual(on_call["active_call_submission_id"], 14822)
         self.assertEqual(on_call["active_call_started_ts"], 1_700_000_000.0)
+
+        direct_out = sanitize_phone_telemetry_payload(
+            {
+                "phone_call_state": "ON_CALL",
+                "active_call_phone": "0911998877",
+                "active_call_direction": "OUTGOING_DIRECT",
+                "active_call_started_ts": 1_700_000_010,
+            },
+            now,
+        )
+        self.assertEqual(direct_out["phone_call_state"], "ON_CALL")
+        self.assertEqual(direct_out["active_call_direction"], "OUTGOING_DIRECT")
+        self.assertEqual(direct_out["active_call_phone"], "0911998877")
+
+        hidden_ringing = sanitize_phone_telemetry_payload(
+            {
+                "phone_call_state": "RINGING_INCOMING",
+                "active_call_phone": "Unknown",
+            },
+            now,
+        )
+        self.assertEqual(hidden_ringing["phone_call_state"], "RINGING_INCOMING")
+        self.assertEqual(hidden_ringing["active_call_direction"], "INCOMING")
+        self.assertIsNone(hidden_ringing["active_call_phone"])
 
     def test_filter_other_submission_viewers(self):
         now = 5_000.0

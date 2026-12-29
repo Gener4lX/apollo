@@ -16,7 +16,7 @@ from sqlalchemy.orm import joinedload
 
 from apollo import models
 from apollo.calls.fcm import send_call_fcm_push
-from apollo.calls.helpers import format_duration
+from apollo.calls.helpers import format_duration, trailing_phone_key
 from apollo.calls.models import (
     ClerkActivityLog,
     ClerkDevice,
@@ -52,6 +52,7 @@ SUB_VIEWER_TTL = 55
 PHONE_TELEMETRY_TTL = 180
 ACTIVE_SEC_TTL = 48 * 3600
 VALID_SUB_CACHE_TTL = 300
+LIVE_OBSERVER_PHONE_CACHE_TTL = 300
 NUDGE_FLAG_TTL = 15 * 60
 WALLBOARD_SNAPSHOT_CACHE_TTL = 8
 SQL_AGG_CACHE_TTL = 30
@@ -595,12 +596,21 @@ def record_phone_telemetry(device: ClerkDevice, payload: Dict[str, Any]) -> Dict
         )
 
     prev_state = prev.get("phone_call_state") if prev else None
+    prev_dir = prev.get("active_call_direction") if prev else None
+    prev_phone = prev.get("active_call_phone") if prev else None
+    prev_sub = prev.get("active_call_submission_id") if prev else None
     prev_perm = prev.get("permissions_ok") if prev else None
     prev_folder = prev.get("recordings_folder_ok") if prev else None
     last_db_epoch = _epoch_utc(device.last_seen_at) or 0.0
 
-    state_changed = (
+    call_live_changed = (
         prev_state != sanitized["phone_call_state"]
+        or prev_dir != sanitized.get("active_call_direction")
+        or prev_phone != sanitized.get("active_call_phone")
+        or prev_sub != sanitized.get("active_call_submission_id")
+    )
+    state_changed = (
+        call_live_changed
         or prev_perm != sanitized["permissions_ok"]
         or prev_folder != sanitized["recordings_folder_ok"]
         or device.last_telemetry is None
@@ -609,6 +619,9 @@ def record_phone_telemetry(device: ClerkDevice, payload: Dict[str, Any]) -> Dict
         device.last_seen_at = now_naive_utc()
         device.last_telemetry = sanitized
         db.session.commit()
+
+    if state_changed:
+        invalidate_wallboard_cache(dep_id)
 
     return sanitized
 
@@ -1002,6 +1015,320 @@ def _resolve_tab_screen_info(
     }
 
 
+def _safe_submission_edit_url(submission_id: Optional[int]) -> Optional[str]:
+    if not submission_id:
+        return None
+    if has_app_context():
+        try:
+            return url_for("submissions.submission_edit", submission_id=int(submission_id))
+        except Exception:
+            pass
+    return f"/submissions/{int(submission_id)}"
+
+
+def _lookup_observer_by_trailing_phone(
+    deployment_id: int,
+    match_key: str,
+    memo: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Resolve trailing 9 Ethiopian digits to an Observer + active Submission (cached 5m in Redis)."""
+    if memo is not None and match_key in memo:
+        return memo[match_key]
+
+    cache_key = f"apollo:mon:phone_obs:{deployment_id}:{match_key}"
+    cached = _redis_get_json(cache_key)
+    if isinstance(cached, dict) and "matched" in cached:
+        result = dict(cached)
+        if result.get("matched") and result.get("submission_id"):
+            result["submission_url"] = _safe_submission_edit_url(result["submission_id"])
+        if memo is not None:
+            memo[match_key] = result
+        return result
+
+    digits_expr = func.regexp_replace(models.PhoneContact.number, r"[^0-9]", "", "g")
+
+    participant = None
+    try:
+        default_ev = models.Event.default()
+        if default_ev and default_ev.deployment_id == deployment_id:
+            active_events = models.Event.overlapping_events(default_ev)
+            participant = (
+                active_events.join(
+                    models.Participant,
+                    models.Participant.participant_set_id == models.Event.participant_set_id,
+                )
+                .join(models.PhoneContact, models.PhoneContact.participant_id == models.Participant.id)
+                .with_entities(models.Participant)
+                .options(joinedload(models.Participant.location))
+                .filter(func.right(digits_expr, 9) == match_key)
+                .order_by(
+                    models.PhoneContact.verified.desc(),
+                    models.PhoneContact.updated.desc(),
+                    models.Participant.id.desc(),
+                )
+                .first()
+            )
+    except Exception:
+        participant = None
+
+    if participant is None:
+        participant = (
+            models.Participant.query.options(joinedload(models.Participant.location))
+            .join(
+                models.ParticipantSet,
+                models.Participant.participant_set_id == models.ParticipantSet.id,
+            )
+            .join(models.PhoneContact, models.PhoneContact.participant_id == models.Participant.id)
+            .filter(
+                models.ParticipantSet.deployment_id == deployment_id,
+                func.right(digits_expr, 9) == match_key,
+            )
+            .order_by(
+                models.PhoneContact.verified.desc(),
+                models.PhoneContact.updated.desc(),
+                models.Participant.id.desc(),
+            )
+            .first()
+        )
+
+    matched_submission = None
+    if participant is None:
+        sub_digits = func.regexp_replace(models.Submission.last_phone_number, r"[^0-9]", "", "g")
+        matched_submission = (
+            models.Submission.query.options(
+                joinedload(models.Submission.participant).joinedload(models.Participant.location),
+                joinedload(models.Submission.location),
+                joinedload(models.Submission.form),
+            )
+            .filter(
+                models.Submission.deployment_id == deployment_id,
+                models.Submission.submission_type == "O",
+                models.Submission.last_phone_number.isnot(None),
+                func.right(sub_digits, 9) == match_key,
+            )
+            .order_by(
+                models.Submission.participant_updated.desc().nullslast(),
+                models.Submission.id.desc(),
+            )
+            .first()
+        )
+        if matched_submission is not None:
+            participant = matched_submission.participant
+
+    if participant is not None and matched_submission is None:
+        matched_submission = (
+            models.Submission.query.options(
+                joinedload(models.Submission.location),
+                joinedload(models.Submission.form),
+            )
+            .join(models.Form, models.Submission.form_id == models.Form.id)
+            .filter(
+                models.Submission.deployment_id == deployment_id,
+                models.Submission.participant_id == participant.id,
+                models.Submission.submission_type == "O",
+            )
+            .order_by(
+                sa.case((models.Form.form_type == "CHECKLIST", 0), else_=1),
+                models.Submission.participant_updated.desc().nullslast(),
+                models.Submission.updated.desc().nullslast(),
+                models.Submission.id.desc(),
+            )
+            .first()
+        )
+
+    if participant is None and matched_submission is None:
+        miss_doc: Dict[str, Any] = {"matched": False, "reason": "unmatched_number"}
+        _redis_set_json(cache_key, miss_doc, LIVE_OBSERVER_PHONE_CACHE_TTL)
+        if memo is not None:
+            memo[match_key] = miss_doc
+        return miss_doc
+
+    loc_name = ""
+    if participant is not None and getattr(participant, "location", None):
+        loc_name = participant.location.name or ""
+    elif matched_submission is not None and getattr(matched_submission, "location", None):
+        loc_name = matched_submission.location.name or ""
+
+    sub_id = matched_submission.id if matched_submission is not None else None
+    form_name = (
+        matched_submission.form.name
+        if (matched_submission is not None and getattr(matched_submission, "form", None))
+        else ""
+    )
+
+    cache_doc: Dict[str, Any] = {
+        "matched": True,
+        "observer_id": str(participant.participant_id or "") if participant is not None else "",
+        "observer_name": str((participant.name if participant is not None else "") or "Observer"),
+        "location_name": loc_name,
+        "submission_id": sub_id,
+        "form_name": form_name,
+    }
+    _redis_set_json(cache_key, cache_doc, LIVE_OBSERVER_PHONE_CACHE_TTL)
+
+    resolved = {
+        **cache_doc,
+        "submission_url": _safe_submission_edit_url(sub_id),
+    }
+    if memo is not None:
+        memo[match_key] = resolved
+    return resolved
+
+
+def _resolve_active_call_observer_info(
+    deployment_id: int,
+    active_sub_id: Optional[int],
+    active_phone: Optional[str],
+    sub_summary_map: Dict[int, Dict[str, Any]],
+    phone_memo: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Resolve who a clerk is talking with during a live active/ringing/dialing call."""
+    if active_sub_id and int(active_sub_id) in sub_summary_map:
+        sinfo = sub_summary_map[int(active_sub_id)]
+        if sinfo.get("observer_id") or sinfo.get("observer_name"):
+            return {
+                "matched": True,
+                "observer_id": sinfo.get("observer_id") or "",
+                "observer_name": sinfo.get("observer_name") or "Observer",
+                "location_name": sinfo.get("location_name") or "",
+                "submission_id": sinfo["id"],
+                "submission_url": sinfo["url"],
+                "form_name": sinfo.get("form_name") or "",
+            }
+
+    clean_phone = (active_phone or "").strip()
+    if not clean_phone or clean_phone.lower() in ("unknown", "private", "restricted", "anonymous", "-1", "-2"):
+        if active_sub_id and int(active_sub_id) in sub_summary_map:
+            sinfo = sub_summary_map[int(active_sub_id)]
+            return {
+                "matched": True,
+                "observer_id": "",
+                "observer_name": sinfo.get("location_name") or "Observer",
+                "location_name": sinfo.get("location_name") or "",
+                "submission_id": sinfo["id"],
+                "submission_url": sinfo["url"],
+                "form_name": sinfo.get("form_name") or "",
+            }
+        return {"matched": False, "reason": "number_pending"}
+
+    match_key = trailing_phone_key(clean_phone, 9)
+    if len(match_key) != 9:
+        return {"matched": False, "reason": "unmatched_number"}
+
+    return _lookup_observer_by_trailing_phone(deployment_id, match_key, memo=phone_memo)
+
+
+def get_live_phone_states_for_devices(
+    deployment_id: int,
+    devices: Iterable[ClerkDevice],
+) -> Dict[int, Dict[str, Any]]:
+    """Batch-read live Redis phone states & matched observers for CompanionCallsAdminView."""
+    dev_list = [d for d in devices if d and d.user_id]
+    if not dev_list:
+        return {}
+
+    now_epoch = time.time()
+    active_devs = [d for d in dev_list if d.is_active]
+    phone_keys = [f"apollo:mon:phone:{deployment_id}:{d.user_id}" for d in active_devs]
+    raw_phones = _redis_mget_strings(phone_keys) if phone_keys else []
+
+    live_by_user: Dict[int, Dict[str, Any]] = {}
+    referenced_sub_ids: set[int] = set()
+    for dev, p_str in zip(active_devs, raw_phones):
+        if not p_str:
+            continue
+        try:
+            pdoc = json.loads(p_str)
+            if isinstance(pdoc, dict):
+                live_by_user[dev.user_id] = pdoc
+                if pdoc.get("active_call_submission_id"):
+                    referenced_sub_ids.add(int(pdoc["active_call_submission_id"]))
+        except Exception:
+            pass
+
+    sub_summary_map: Dict[int, Dict[str, Any]] = {}
+    if referenced_sub_ids:
+        subs = (
+            models.Submission.query.options(
+                joinedload(models.Submission.participant),
+                joinedload(models.Submission.location),
+                joinedload(models.Submission.form),
+            )
+            .filter(
+                models.Submission.deployment_id == deployment_id,
+                models.Submission.id.in_(referenced_sub_ids),
+            )
+            .all()
+        )
+        for s in subs:
+            obs_id = str(s.participant.participant_id or "") if s.participant else ""
+            obs_name = str((s.participant.name if s.participant else "") or "Observer") if s.participant else ""
+            sub_summary_map[s.id] = {
+                "id": s.id,
+                "url": _safe_submission_edit_url(s.id),
+                "form_name": s.form.name if s.form else "Submission",
+                "observer_id": obs_id,
+                "observer_name": obs_name,
+                "location_name": s.location.name if s.location else "",
+            }
+
+    phone_memo: Dict[str, Dict[str, Any]] = {}
+    result: Dict[int, Dict[str, Any]] = {}
+    for dev in active_devs:
+        live_phone = live_by_user.get(dev.user_id)
+        fallback_phone = dev.last_telemetry if isinstance(dev.last_telemetry, dict) else None
+        telemetry = live_phone or fallback_phone or {}
+
+        last_seen_ts: Optional[float] = None
+        if live_phone and live_phone.get("updated_ts"):
+            last_seen_ts = float(live_phone["updated_ts"])
+        elif dev.last_seen_at:
+            last_seen_ts = _epoch_utc(dev.last_seen_at)
+
+        phone_online = bool(last_seen_ts and (now_epoch - last_seen_ts) <= PHONE_TELEMETRY_TTL)
+        call_state = telemetry.get("phone_call_state", "READY") if phone_online else "OFFLINE"
+        is_on_call = phone_online and call_state in ("ON_CALL", "DIALING_OUTGOING", "RINGING_INCOMING")
+
+        active_phone = telemetry.get("active_call_phone") if is_on_call else None
+        active_dir = telemetry.get("active_call_direction") if is_on_call else None
+        if is_on_call and not active_dir:
+            active_dir = "INCOMING" if call_state == "RINGING_INCOMING" else "OUTGOING_WEB"
+        active_sub_id = telemetry.get("active_call_submission_id") if is_on_call else None
+
+        started_ts: Optional[float] = None
+        elapsed_sec = 0
+        if is_on_call:
+            raw_st = telemetry.get("active_call_started_ts") or last_seen_ts or now_epoch
+            started_ts = float(raw_st)
+            elapsed_sec = max(0, int(now_epoch - started_ts))
+
+        observer_info = (
+            _resolve_active_call_observer_info(
+                deployment_id=deployment_id,
+                active_sub_id=int(active_sub_id) if active_sub_id else None,
+                active_phone=active_phone,
+                sub_summary_map=sub_summary_map,
+                phone_memo=phone_memo,
+            )
+            if is_on_call
+            else None
+        )
+
+        result[dev.user_id] = {
+            "phone_online": phone_online,
+            "phone_call_state": call_state,
+            "is_on_call": is_on_call,
+            "active_call_direction": active_dir,
+            "active_call_phone": active_phone,
+            "active_call_started_ts": started_ts,
+            "active_call_elapsed_seconds": elapsed_sec,
+            "active_call_elapsed": format_duration(elapsed_sec) if is_on_call else "",
+            "active_call_observer": observer_info,
+        }
+
+    return result
+
+
 def _load_or_build_base_snapshot(deployment_id: int, window_code: str) -> Dict[str, Any]:
     """Build or serve the 8-second cached deployment snapshot shared across all open Admin tabs."""
     cache_key = f"apollo:mon:wallboard:{deployment_id}:{window_code}"
@@ -1089,14 +1416,20 @@ def _load_or_build_base_snapshot(deployment_id: int, window_code: str) -> Dict[s
         )
         for s in subs:
             obs_label = ""
+            obs_id = ""
+            obs_name = ""
             if s.participant:
-                obs_label = f"{s.participant.participant_id} ({s.participant.name or 'Observer'})"
+                obs_id = str(s.participant.participant_id or "")
+                obs_name = str(s.participant.name or "Observer")
+                obs_label = f"{obs_id} ({obs_name})" if obs_id else obs_name
             loc_name = s.location.name if s.location else ""
             form_name = s.form.name if s.form else "Submission"
             sub_summary_map[s.id] = {
                 "id": s.id,
-                "url": url_for("submissions.submission_edit", submission_id=s.id),
+                "url": _safe_submission_edit_url(s.id),
                 "form_name": form_name,
+                "observer_id": obs_id,
+                "observer_name": obs_name,
                 "observer_label": obs_label,
                 "location_name": loc_name,
                 "short_label": f"#{s.id} · {obs_label or form_name}",
@@ -1123,6 +1456,8 @@ def _load_or_build_base_snapshot(deployment_id: int, window_code: str) -> Dict[s
     pending_nudge_counts = sql_agg["pending_nudge_counts"]
 
     all_clerks: List[Dict[str, Any]] = []
+    active_calls_now: List[Dict[str, Any]] = []
+    live_phone_obs_memo: Dict[str, Dict[str, Any]] = {}
     alert_counts: Dict[str, int] = {
         "HIGH_MISSED_CALLS": 0,
         "MISSING_CALL_AUDIO": 0,
@@ -1181,10 +1516,31 @@ def _load_or_build_base_snapshot(deployment_id: int, window_code: str) -> Dict[s
             else ("OFFLINE" if is_paired else "UNPAIRED")
         )
 
+        is_active_call = phone_online and phone_call_state in ("ON_CALL", "DIALING_OUTGOING", "RINGING_INCOMING")
         active_call_elapsed_sec = 0
-        if phone_online and phone_call_state in ("ON_CALL", "DIALING_OUTGOING", "RINGING_INCOMING"):
-            started_ts = phone_telemetry.get("active_call_started_ts") or phone_last_seen_ts or now_epoch
-            active_call_elapsed_sec = max(0, int(now_epoch - float(started_ts)))
+        active_call_started_ts: Optional[float] = None
+        active_call_phone: Optional[str] = None
+        active_call_direction: Optional[str] = None
+        active_call_observer: Optional[Dict[str, Any]] = None
+
+        if is_active_call:
+            raw_started_ts = phone_telemetry.get("active_call_started_ts") or phone_last_seen_ts or now_epoch
+            active_call_started_ts = float(raw_started_ts)
+            active_call_elapsed_sec = max(0, int(now_epoch - active_call_started_ts))
+            active_call_phone = phone_telemetry.get("active_call_phone")
+            active_call_direction = phone_telemetry.get("active_call_direction")
+            if not active_call_direction:
+                active_call_direction = (
+                    "INCOMING" if phone_call_state == "RINGING_INCOMING" else "OUTGOING_WEB"
+                )
+            raw_active_sub = phone_telemetry.get("active_call_submission_id")
+            active_call_observer = _resolve_active_call_observer_info(
+                deployment_id=deployment_id,
+                active_sub_id=int(raw_active_sub) if raw_active_sub else None,
+                active_phone=active_call_phone,
+                sub_summary_map=sub_summary_map,
+                phone_memo=live_phone_obs_memo,
+            )
 
         act_st = act_stats_by_user.get(ukey, {})
         call_st = call_stats_by_user.get(ukey, {})
@@ -1270,11 +1626,14 @@ def _load_or_build_base_snapshot(deployment_id: int, window_code: str) -> Dict[s
                 "has_fcm_token": bool(dev and dev.fcm_token),
                 "phone_online": phone_online,
                 "phone_call_state": phone_call_state,
-                "active_call_phone": phone_telemetry.get("active_call_phone") if phone_online else None,
-                "active_call_direction": phone_telemetry.get("active_call_direction") if phone_online else None,
+                "active_call_phone": active_call_phone,
+                "active_call_direction": active_call_direction,
+                "active_call_started_ts": active_call_started_ts,
+                "active_call_elapsed_seconds": active_call_elapsed_sec,
                 "active_call_elapsed": format_duration(active_call_elapsed_sec)
-                if active_call_elapsed_sec > 0
+                if is_active_call
                 else "00m 00s",
+                "active_call_observer": active_call_observer,
                 "battery_percent": phone_telemetry.get("battery_percent"),
                 "is_charging": bool(phone_telemetry.get("is_charging", False)),
                 "network_type": phone_telemetry.get("network_type") or "",
@@ -1313,6 +1672,25 @@ def _load_or_build_base_snapshot(deployment_id: int, window_code: str) -> Dict[s
 
     all_clerks.sort(key=_row_sort_key)
 
+    for c_row in all_clerks:
+        if c_row["phone_call_state"] in ("ON_CALL", "DIALING_OUTGOING", "RINGING_INCOMING"):
+            active_calls_now.append(
+                {
+                    "user_id": c_row["user_id"],
+                    "display_name": c_row["display_name"],
+                    "username": c_row["username"],
+                    "email": c_row["email"],
+                    "device_name": c_row["device_name"],
+                    "phone_call_state": c_row["phone_call_state"],
+                    "active_call_direction": c_row["active_call_direction"],
+                    "active_call_phone": c_row["active_call_phone"],
+                    "active_call_started_ts": c_row["active_call_started_ts"],
+                    "active_call_elapsed_seconds": c_row["active_call_elapsed_seconds"],
+                    "active_call_elapsed": c_row["active_call_elapsed"],
+                    "active_call_observer": c_row["active_call_observer"],
+                }
+            )
+
     base_snap = {
         "generated_at": _iso_utc(now_dt),
         "timezone": _configured_monitor_tz(),
@@ -1330,6 +1708,7 @@ def _load_or_build_base_snapshot(deployment_id: int, window_code: str) -> Dict[s
             "clerks_with_alerts": kpi_alerts_clerks,
         },
         "alert_counts": alert_counts,
+        "active_calls_now": active_calls_now,
         "clerks": all_clerks,
     }
     _redis_set_json(cache_key, base_snap, WALLBOARD_SNAPSHOT_CACHE_TTL)
@@ -1360,6 +1739,7 @@ def build_clerk_monitor_snapshot(
     for c in base.get("clerks", []):
         if clean_search:
             scr = c.get("current_screen") or {}
+            obs = c.get("active_call_observer") or {}
             other_lbls = " ".join((ot.get("label") or "") for ot in (c.get("other_tabs") or []))
             haystack = " ".join(
                 [
@@ -1367,6 +1747,10 @@ def build_clerk_monitor_snapshot(
                     c.get("email") or "",
                     c.get("username") or "",
                     c.get("device_name") or "",
+                    c.get("active_call_phone") or "",
+                    obs.get("observer_name") or "",
+                    obs.get("observer_id") or "",
+                    obs.get("location_name") or "",
                     scr.get("label") or "",
                     other_lbls,
                 ]
@@ -1499,7 +1883,11 @@ def build_clerk_timeline(deployment_id: int, clerk_user_id: int, limit: int = 60
         )
         audio_url = url_for("calls.stream_call_audio", call_id=c.id) if c.has_audio else None
         download_url = url_for("calls.stream_call_audio", call_id=c.id, download=1) if c.has_audio else None
-        dir_label = "Incoming" if c.resolved_direction == "INCOMING" else "Outgoing"
+        dir_label = (
+            "Incoming"
+            if c.resolved_direction == "INCOMING"
+            else ("Outgoing (Phone)" if c.resolved_direction == "OUTGOING_DIRECT" else "Outgoing (Web)")
+        )
         obs_name = c.resolved_observer_name or (
             "Unmatched Caller" if c.resolved_direction == "INCOMING" else "Observer"
         )

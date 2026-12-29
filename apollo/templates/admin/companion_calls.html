@@ -97,7 +97,7 @@
         <tr>
           <th>{{ _('Clerk') }}</th>
           <th>{{ _('Phone Model') }}</th>
-          <th>{{ _('Push & Heartbeat') }}</th>
+          <th>{{ _('Live Call & Heartbeat') }}</th>
           <th>{{ _('Paired At') }}</th>
           <th class="text-center">{{ _('Calls (Out / In / Total)') }}</th>
           <th class="text-center">{{ _('Recordings Uploaded') }}</th>
@@ -108,7 +108,8 @@
       <tbody>
         {% for dev in paired_devices %}
         {%- set stats = clerk_stats_map.get(dev.user_id, {'total_calls': 0, 'incoming_calls': 0, 'outgoing_calls': 0, 'completed_calls': 0, 'recorded_calls': 0, 'missing_audio_completed': 0, 'formatted_talk_time': '00m 00s'}) -%}
-        <tr class="{{ 'table-active' if selected_clerk_id == dev.user_id else '' }}">
+        {%- set live = live_phone_map.get(dev.user_id) if live_phone_map else None -%}
+        <tr class="{{ 'table-active' if selected_clerk_id == dev.user_id else '' }}" {% if live and live.is_on_call %}style="background-color: #f0fdf4;"{% endif %}>
           <td class="align-middle">
             <div><strong>{{ dev.user.display_name if dev.user else '-' }}</strong></div>
             {% if dev.user %}
@@ -124,13 +125,45 @@
             {% endif %}
           </td>
           <td class="align-middle small">
+            {% if live and live.is_on_call %}
+            <div class="mb-1">
+              {% if live.phone_call_state == 'RINGING_INCOMING' %}
+                <span class="badge badge-info"><i class="fa fa-bell mr-1"></i>&swarr; {{ _('Incoming · Ringing') }}</span>
+              {% elif live.active_call_direction == 'INCOMING' %}
+                <span class="badge badge-success"><i class="fa fa-phone mr-1"></i>&swarr; {{ _('Incoming · On Call') }}</span>
+              {% elif live.active_call_direction == 'OUTGOING_DIRECT' %}
+                <span class="badge badge-dark"><i class="fa fa-mobile mr-1"></i>&nearr; {{ _('Outgoing (Phone) · On Call') }}</span>
+              {% elif live.phone_call_state == 'DIALING_OUTGOING' %}
+                <span class="badge badge-primary"><i class="fa fa-phone mr-1"></i>&nearr; {{ _('Outgoing (Web) · Dialing') }}</span>
+              {% else %}
+                <span class="badge badge-primary"><i class="fa fa-phone mr-1"></i>&nearr; {{ _('Outgoing (Web) · On Call') }}</span>
+              {% endif %}
+              <span class="badge badge-light border text-monospace font-weight-bold ml-1 js-live-call-timer" {% if live.active_call_started_ts %}data-started-ts="{{ live.active_call_started_ts }}"{% endif %}>{{ live.active_call_elapsed }}</span>
+            </div>
+            <div class="mb-1">
+              {% if live.active_call_phone %}
+                <span class="text-monospace font-weight-bold"><i class="fa fa-phone mr-1 text-success"></i>{{ live.active_call_phone }}</span>
+              {% else %}
+                <span class="text-muted"><em>{{ _('Number pending / hidden') }}</em></span>
+              {% endif %}
+              {% if live.active_call_observer and live.active_call_observer.matched %}
+                &middot; <strong>{{ live.active_call_observer.observer_name }}</strong>
+                {% if live.active_call_observer.observer_id %}<span class="text-monospace text-muted">({{ live.active_call_observer.observer_id }})</span>{% endif %}
+                {% if live.active_call_observer.submission_url and live.active_call_observer.submission_id %}
+                  <a href="{{ live.active_call_observer.submission_url }}" target="_blank" class="badge badge-light border text-primary ml-1">#{{ live.active_call_observer.submission_id }}</a>
+                {% endif %}
+              {% elif live.active_call_phone %}
+                &middot; <span class="badge badge-warning text-dark">{{ _('Unmatched Number') }}</span>
+              {% endif %}
+            </div>
+            {% endif %}
             <div>
               {% if dev.fcm_token %}
                 <span class="badge badge-info">{{ _('FCM Push Ready') }}</span>
               {% else %}
                 <span class="badge badge-warning">{{ _('No FCM Token') }}</span>
               {% endif %}
-              {% if dev.is_active and dev.last_seen_at and dev.last_seen_at >= recent_cutoff %}
+              {% if (live and live.phone_online) or (dev.is_active and dev.last_seen_at and dev.last_seen_at >= recent_cutoff) %}
                 <span class="badge badge-success ml-1">{{ _('Online') }}</span>
               {% endif %}
             </div>
@@ -447,6 +480,34 @@
         });
       });
     });
+
+    function formatElapsed(sec) {
+      var s = Math.max(0, Math.floor(Number(sec) || 0));
+      var h = Math.floor(s / 3600);
+      var m = Math.floor((s % 3600) / 60);
+      var r = s % 60;
+      var mm = m < 10 ? '0' + m : String(m);
+      var ss = r < 10 ? '0' + r : String(r);
+      if (h > 0) {
+        return (h < 10 ? '0' + h : String(h)) + 'h ' + mm + 'm ' + ss + 's';
+      }
+      return mm + 'm ' + ss + 's';
+    }
+
+    function tickTimers() {
+      var nowSec = Date.now() / 1000;
+      document.querySelectorAll('.js-live-call-timer').forEach(function (el) {
+        var started = Number(el.getAttribute('data-started-ts'));
+        if (isFinite(started) && started > 0) {
+          el.textContent = formatElapsed(nowSec - started);
+        }
+      });
+    }
+
+    tickTimers();
+    window.setInterval(function () {
+      if (!document.hidden) tickTimers();
+    }, 1000);
   })();
 </script>
 {% endblock %}

@@ -71,7 +71,7 @@
       <i class="fa fa-phone-square mr-1"></i>{{ _('Call Recordings Log') }}
     </a>
     <button type="button" class="btn btn-sm btn-outline-success mr-2" id="toggleAutoRefreshBtn" data-paused="0">
-      <i class="fa fa-play mr-1"></i><span>{{ _('Auto: 10s') }}</span>
+      <i class="fa fa-play mr-1"></i><span>{{ _('Auto: 5s') }}</span>
     </button>
     <button type="button" class="btn btn-sm btn-outline-secondary" id="manualRefreshBtn">
       <i class="fa fa-refresh mr-1"></i>{{ _('Refresh') }}
@@ -135,6 +135,22 @@
   </div>
 </div>
 
+<!-- Live Active Calls Right Now Panel -->
+<div class="card shadow-sm mb-3 border-info" id="liveActiveCallsCard">
+  <div class="card-header py-2 px-3 bg-light d-flex justify-content-between align-items-center flex-wrap">
+    <div>
+      <strong class="text-dark">
+        <i class="fa fa-phone text-success mr-1"></i>{{ _('Live Active Calls Right Now') }}
+      </strong>
+      <span class="badge badge-pill badge-info ml-1" id="activeCallsNowBadge">{{ snapshot.kpis.on_call_now }}</span>
+    </div>
+    <small class="text-muted">{{ _('Shows incoming, web click-to-call & direct phone-dialer calls in real time') }}</small>
+  </div>
+  <div id="liveActiveCallsBody">
+    <div class="px-3 py-2 small text-muted">{{ _('Checking active phone lines...') }}</div>
+  </div>
+</div>
+
 <!-- Filterable Anomaly Alert Pills -->
 <div class="mb-3 d-flex flex-wrap align-items-center" id="alertPillsBar">
   <span class="small font-weight-bold text-muted mr-2 mb-1">{{ _('Quick Alert Filter:') }}</span>
@@ -189,8 +205,8 @@
         </select>
       </div>
       <div class="col-md-4 mb-2 mb-md-0">
-        <label class="small font-weight-bold text-muted mb-1">{{ _('Search Clerk / Device / Submission #') }}</label>
-        <input type="text" id="filterSearchInput" value="{{ search_q }}" class="form-control form-control-sm" placeholder="{{ _('Name, email, phone model, #submission...') }}">
+        <label class="small font-weight-bold text-muted mb-1">{{ _('Search Clerk / Observer / Phone / Submission #') }}</label>
+        <input type="text" id="filterSearchInput" value="{{ search_q }}" class="form-control form-control-sm" placeholder="{{ _('Clerk, observer name/ID, 0911..., #submission...') }}">
       </div>
       <div class="col-md-2 d-flex">
         <button type="button" class="btn btn-sm btn-outline-secondary btn-block" id="resetFiltersBtn">
@@ -394,21 +410,151 @@
     return '<span class="badge badge-secondary">Offline</span>';
   }
 
+  function formatDurationSec(totalSec) {
+    var sec = Math.max(0, Math.floor(Number(totalSec) || 0));
+    var hrs = Math.floor(sec / 3600);
+    var rem = sec % 3600;
+    var mins = Math.floor(rem / 60);
+    var secs = rem % 60;
+    var mm = mins < 10 ? '0' + mins : String(mins);
+    var ss = secs < 10 ? '0' + secs : String(secs);
+    if (hrs > 0) {
+      var hh = hrs < 10 ? '0' + hrs : String(hrs);
+      return hh + 'h ' + mm + 'm ' + ss + 's';
+    }
+    return mm + 'm ' + ss + 's';
+  }
+
+  function tickLiveCallTimers() {
+    var nowSec = Date.now() / 1000;
+    document.querySelectorAll('.js-live-call-timer').forEach(function (el) {
+      var raw = el.getAttribute('data-started-ts');
+      if (!raw) return;
+      var started = Number(raw);
+      if (!isFinite(started) || started <= 0) return;
+      el.textContent = formatDurationSec(nowSec - started);
+    });
+  }
+
+  function renderLiveDirectionBadge(callState, direction) {
+    var dir = (direction || '').toUpperCase();
+    if (callState === 'RINGING_INCOMING' || (dir === 'INCOMING' && callState !== 'ON_CALL')) {
+      return '<span class="badge badge-info"><i class="fa fa-bell mr-1"></i>&swarr; Incoming &middot; Ringing</span>';
+    }
+    if (dir === 'INCOMING') {
+      return '<span class="badge badge-success"><i class="fa fa-phone mr-1"></i>&swarr; Incoming &middot; On Call</span>';
+    }
+    if (dir === 'OUTGOING_DIRECT') {
+      return '<span class="badge badge-dark"><i class="fa fa-mobile mr-1"></i>&nearr; Outgoing (Phone) &middot; On Call</span>';
+    }
+    if (callState === 'DIALING_OUTGOING') {
+      return '<span class="badge badge-primary"><i class="fa fa-phone mr-1"></i>&nearr; Outgoing (Web) &middot; Dialing</span>';
+    }
+    return '<span class="badge badge-primary"><i class="fa fa-phone mr-1"></i>&nearr; Outgoing (Web) &middot; On Call</span>';
+  }
+
+  function renderLiveObserverInline(obs, hasPhone) {
+    if (obs && obs.matched) {
+      var idPart = obs.observer_id ? ' <span class="text-monospace text-muted">(' + esc(obs.observer_id) + ')</span>' : '';
+      var locPart = obs.location_name ? ' <span class="text-muted">&middot; <i class="fa fa-map-marker mr-1"></i>' + esc(obs.location_name) + '</span>' : '';
+      var subPart = obs.submission_url && obs.submission_id
+        ? ' <a href="' + esc(obs.submission_url) + '" target="_blank" class="badge badge-light border text-primary ml-1">#' + esc(obs.submission_id) + '</a>'
+        : '';
+      return '<strong>' + esc(obs.observer_name || 'Observer') + '</strong>' + idPart + locPart + subPart;
+    }
+    if (hasPhone || (obs && obs.reason === 'unmatched_number')) {
+      return '<span class="badge badge-warning text-dark">Unmatched Number</span>';
+    }
+    return '<span class="text-muted small"><em>Pending caller ID...</em></span>';
+  }
+
+  function renderActiveCallsPanel(snap) {
+    var bodyEl = document.getElementById('liveActiveCallsBody');
+    var badgeEl = document.getElementById('activeCallsNowBadge');
+    if (!bodyEl) return;
+
+    var activeCalls = snap.active_calls_now;
+    if (!Array.isArray(activeCalls)) {
+      activeCalls = (snap.clerks || []).filter(function (c) {
+        return c.phone_call_state === 'ON_CALL' ||
+          c.phone_call_state === 'RINGING_INCOMING' ||
+          c.phone_call_state === 'DIALING_OUTGOING';
+      });
+    }
+
+    if (badgeEl) {
+      badgeEl.textContent = activeCalls.length;
+      badgeEl.className = activeCalls.length > 0
+        ? 'badge badge-pill badge-success ml-1'
+        : 'badge badge-pill badge-secondary ml-1';
+    }
+
+    if (activeCalls.length === 0) {
+      bodyEl.innerHTML = '<div class="px-3 py-2 small text-muted">No clerks are on an active phone call right now.</div>';
+      return;
+    }
+
+    var html = '<div class="table-responsive"><table class="table table-sm mb-0">' +
+      '<thead class="thead-light"><tr>' +
+        '<th>Clerk</th>' +
+        '<th>Direction &amp; State</th>' +
+        '<th>Phone Number</th>' +
+        '<th>Talking With (Observer &amp; Station)</th>' +
+        '<th class="text-right">Live Duration</th>' +
+      '</tr></thead><tbody>';
+
+    activeCalls.forEach(function (ac) {
+      var phoneTxt = ac.active_call_phone
+        ? '<span class="text-monospace font-weight-bold"><i class="fa fa-phone mr-1 text-muted"></i>' + esc(ac.active_call_phone) + '</span>'
+        : '<span class="small text-muted"><em>Number pending / hidden</em></span>';
+      var timerAttr = ac.active_call_started_ts ? ' data-started-ts="' + esc(ac.active_call_started_ts) + '"' : '';
+
+      html += '<tr class="clerk-row-oncall">' +
+        '<td class="align-middle">' +
+          '<strong>' + esc(ac.display_name) + '</strong>' +
+          (ac.device_name ? '<div class="small text-muted">' + esc(ac.device_name) + '</div>' : '') +
+        '</td>' +
+        '<td class="align-middle">' + renderLiveDirectionBadge(ac.phone_call_state, ac.active_call_direction) + '</td>' +
+        '<td class="align-middle">' + phoneTxt + '</td>' +
+        '<td class="align-middle small">' + renderLiveObserverInline(ac.active_call_observer, Boolean(ac.active_call_phone)) + '</td>' +
+        '<td class="align-middle text-right">' +
+          '<span class="badge badge-light border text-monospace font-weight-bold px-2 py-1 js-live-call-timer"' + timerAttr + '>' +
+            esc(ac.active_call_elapsed || '00m 00s') +
+          '</span>' +
+        '</td>' +
+      '</tr>';
+    });
+
+    html += '</tbody></table></div>';
+    bodyEl.innerHTML = html;
+  }
+
   function renderPhoneStateCol(c) {
     if (!c.is_paired) {
       return '<span class="badge badge-light border text-muted"><i class="fa fa-unlink mr-1"></i>Unpaired</span>';
     }
+    var isLiveCall = (
+      c.phone_call_state === 'ON_CALL' ||
+      c.phone_call_state === 'RINGING_INCOMING' ||
+      c.phone_call_state === 'DIALING_OUTGOING'
+    );
     var stateBadge = '';
-    if (c.phone_call_state === 'ON_CALL') {
-      var dirArrow = c.active_call_direction === 'INCOMING' ? '&swarr;' : '&nearr;';
-      stateBadge = '<span class="badge badge-success"><i class="fa fa-phone mr-1"></i>On Call ' + dirArrow + ' ' +
-        esc(c.active_call_elapsed) + (c.active_call_phone ? ' (' + esc(c.active_call_phone) + ')' : '') + '</span>';
-    } else if (c.phone_call_state === 'RINGING_INCOMING') {
-      stateBadge = '<span class="badge badge-info"><i class="fa fa-bell mr-1"></i>Ringing ' +
-        (c.active_call_phone ? '(' + esc(c.active_call_phone) + ')' : '') + '</span>';
-    } else if (c.phone_call_state === 'DIALING_OUTGOING') {
-      stateBadge = '<span class="badge badge-primary"><i class="fa fa-phone mr-1"></i>Dialing ' +
-        (c.active_call_phone ? '(' + esc(c.active_call_phone) + ')' : '') + '</span>';
+    var liveCallDetailsHtml = '';
+
+    if (isLiveCall) {
+      var timerAttr = c.active_call_started_ts ? ' data-started-ts="' + esc(c.active_call_started_ts) + '"' : '';
+      stateBadge = renderLiveDirectionBadge(c.phone_call_state, c.active_call_direction) +
+        ' <span class="badge badge-light border text-monospace font-weight-bold ml-1 js-live-call-timer"' + timerAttr + '>' +
+          esc(c.active_call_elapsed || '00m 00s') +
+        '</span>';
+      var phoneLine = c.active_call_phone
+        ? '<span class="text-monospace font-weight-bold">' + esc(c.active_call_phone) + '</span>'
+        : '<span class="text-muted"><em>Number pending</em></span>';
+      liveCallDetailsHtml =
+        '<div class="small mt-1"><i class="fa fa-phone mr-1 text-success"></i>' + phoneLine + '</div>' +
+        '<div class="small mt-1"><span class="text-muted">With:</span> ' +
+          renderLiveObserverInline(c.active_call_observer, Boolean(c.active_call_phone)) +
+        '</div>';
     } else if (c.phone_online) {
       stateBadge = '<span class="badge badge-light border text-success"><i class="fa fa-check-circle mr-1"></i>Phone Ready</span>';
     } else {
@@ -436,6 +582,7 @@
     }
 
     return '<div>' + stateBadge + '</div>' +
+      liveCallDetailsHtml +
       '<div class="small mt-1">' + metaParts.join(' &middot; ') + '</div>' +
       integrityHtml;
   }
@@ -507,17 +654,20 @@
       }
     });
 
+    renderActiveCallsPanel(snap);
+
     var tbody = document.getElementById('liveClerksTableBody');
     var clerks = snap.clerks || [];
     if (clerks.length === 0) {
       tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-4">No clerks match the current filter criteria.</td></tr>';
+      tickLiveCallTimers();
       return;
     }
 
     var rowsHtml = '';
     clerks.forEach(function (c) {
       var rowCls = '';
-      if (c.phone_call_state === 'ON_CALL' || c.phone_call_state === 'RINGING_INCOMING') {
+      if (c.phone_call_state === 'ON_CALL' || c.phone_call_state === 'RINGING_INCOMING' || c.phone_call_state === 'DIALING_OUTGOING') {
         rowCls = 'clerk-row-oncall';
       } else if (c.anomalies && c.anomalies.length > 0) {
         rowCls = 'clerk-row-alert';
@@ -572,6 +722,7 @@
     });
 
     tbody.innerHTML = rowsHtml;
+    tickLiveCallTimers();
   }
 
   function fetchLiveSnapshot() {
@@ -688,7 +839,9 @@
           if (ev.kind === 'CALL') {
             var dirBadge = ev.call_direction === 'INCOMING'
               ? '<span class="badge badge-info mr-1">&swarr; Incoming</span>'
-              : '<span class="badge badge-primary mr-1">&nearr; Outgoing</span>';
+              : (ev.call_direction === 'OUTGOING_DIRECT'
+                  ? '<span class="badge badge-dark mr-1">&nearr; Outgoing (Phone)</span>'
+                  : '<span class="badge badge-primary mr-1">&nearr; Outgoing (Web)</span>');
             var stCls = ev.status === 'COMPLETED' ? 'badge-success' : (ev.status === 'MISSED' ? 'badge-danger' : 'badge-warning');
             var subLink = ev.submission_url
               ? ' &middot; <a href="' + esc(ev.submission_url) + '" target="_blank">Submission #' + esc(ev.submission_id) + '</a>'
@@ -834,7 +987,7 @@
       this.className = 'btn btn-sm btn-outline-warning mr-2';
       if (dot) dot.style.backgroundColor = '#ffc107';
     } else {
-      this.innerHTML = '<i class="fa fa-play mr-1"></i><span>Auto: 10s</span>';
+      this.innerHTML = '<i class="fa fa-play mr-1"></i><span>Auto: 5s</span>';
       this.className = 'btn btn-sm btn-outline-success mr-2';
       if (dot) dot.style.backgroundColor = '#28a745';
       fetchLiveSnapshot();
@@ -912,7 +1065,13 @@
     if (!isPaused && !document.hidden) {
       fetchLiveSnapshot();
     }
-  }, 10000);
+  }, 5000);
+
+  window.setInterval(function () {
+    if (!document.hidden) {
+      tickLiveCallTimers();
+    }
+  }, 1000);
 })();
 </script>
 {% endblock %}
