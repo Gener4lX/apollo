@@ -1366,10 +1366,10 @@ def sync_incoming_call():
         clerk,
         action_type="CALL_SYNCED",
         submission_id=call_record.submission_id,
-        participant_id=call_record.participant_id,
         summary=f"Synced {call_direction.lower()} call ({caller_phone}, {duration_seconds}s)",
         details={
             "call_id": call_record.id,
+            "participant_id": call_record.participant_id,
             "direction": call_record.call_direction,
             "status": call_record.status,
             "duration_seconds": duration_seconds,
