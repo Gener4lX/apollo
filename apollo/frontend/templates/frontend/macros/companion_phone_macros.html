@@ -1,65 +1,58 @@
 {% macro render_call_direction_badge(direction) -%}
-{%- if direction == 'INCOMING' -%}
-<span class="badge badge-info mr-1">&swarr; {{ _('Incoming') }}</span>
-{%- elif direction == 'OUTGOING_DIRECT' -%}
-<span class="badge badge-dark mr-1">&nearr; {{ _('Outgoing (Phone)') }}</span>
-{%- elif direction == 'OUTGOING_WEB' -%}
-<span class="badge badge-primary mr-1">&nearr; {{ _('Outgoing (Web)') }}</span>
-{%- endif -%}
+  {%- if direction == 'INCOMING' -%}
+    <span class="badge badge-info mr-1">&swarr; {{ _('Incoming') }}</span>
+  {%- elif direction == 'OUTGOING_WEB' -%}
+    <span class="badge badge-primary mr-1">&nearr; {{ _('Outgoing') }}</span>
+  {%- endif -%}
 {%- endmacro %}
 
 {% macro render_call_status_badge(status) -%}
-{%- if status == 'COMPLETED' -%}
-<span class="badge badge-pill badge-success">{{ _('Completed') }}</span>
-{%- elif status == 'INITIATED' -%}
-<span class="badge badge-pill badge-info"><i class="fa fa-spinner fa-spin mr-1"></i>{{ _('Initiated') }}</span>
-{%- elif status == 'MISSED' -%}
-<span class="badge badge-pill badge-warning">{{ _('Missed') }}</span>
-{%- elif status == 'NO_ANSWER' -%}
-<span class="badge badge-pill badge-warning">{{ _('No Answer') }}</span>
-{%- elif status == 'FAILED' -%}
-<span class="badge badge-pill badge-danger">{{ _('Failed') }}</span>
-{%- else -%}
-<span class="badge badge-pill badge-secondary">{{ _('Note') }}</span>
-{%- endif -%}
+  {%- if status == 'COMPLETED' -%}
+    <span class="badge badge-pill badge-success">{{ _('Completed') }}</span>
+  {%- elif status == 'INITIATED' -%}
+    <span class="badge badge-pill badge-info"><i class="fa fa-spinner fa-spin mr-1"></i>{{ _('Initiated') }}</span>
+  {%- elif status == 'MISSED' -%}
+    <span class="badge badge-pill badge-warning">{{ _('Missed') }}</span>
+  {%- elif status == 'NO_ANSWER' -%}
+    <span class="badge badge-pill badge-warning">{{ _('No Answer') }}</span>
+  {%- elif status == 'FAILED' -%}
+    <span class="badge badge-pill badge-danger">{{ _('Failed') }}</span>
+  {%- else -%}
+    <span class="badge badge-pill badge-secondary">{{ _('Note') }}</span>
+  {%- endif -%}
 {%- endmacro %}
 
 {% macro render_call_log_section(submission, call_log, perms, current_user) -%}
-{%- set primary_dial_phone = (submission.participant.primary_phone if (submission.participant and
-submission.participant.primary_phone) else submission.last_phone_number) -%}
+{%- set primary_dial_phone = (submission.participant.primary_phone if (submission.participant and submission.participant.primary_phone) else submission.last_phone_number) -%}
 {%- set can_download = current_user.is_admin() -%}
-<div class="companion-calllog-wrapper" id="companionCallLogRoot" data-submission-id="{{ submission.id }}"
-  data-can-download="{{ '1' if can_download else '0' }}">
+<div class="companion-calllog-wrapper" id="companionCallLogRoot" data-submission-id="{{ submission.id }}" data-can-download="{{ '1' if can_download else '0' }}">
   <div class="d-flex flex-wrap justify-content-between align-items-center bg-light border rounded px-3 py-2 mb-2">
     <div class="d-flex align-items-center my-1">
       <strong class="mr-2"><i class="fa fa-phone text-success mr-1"></i>{{ _('Observer Call Log') }}</strong>
-      <span class="badge badge-light border text-muted js-paired-device-pill js-open-pair-modal"
-        style="cursor: pointer;" data-toggle="modal" data-target="#pairPhoneModal">
+      <span class="badge badge-light border text-muted js-paired-device-pill js-open-pair-modal" style="cursor: pointer;" data-toggle="modal" data-target="#pairPhoneModal">
         <i class="fa fa-mobile mr-1"></i><span class="js-paired-device-text">{{ _('Checking paired phone...') }}</span>
       </span>
     </div>
     <div class="d-flex flex-wrap align-items-center my-1">
       {%- if primary_dial_phone %}
-      <button type="button" class="btn btn-sm btn-success mr-2 js-initiate-call"
-        data-submission-id="{{ submission.id }}"
-        data-participant-id="{{ submission.participant.id if submission.participant else '' }}"
-        data-phone="{{ primary_dial_phone }}"
-        data-observer-name="{{ (submission.participant.name ~ ' (' ~ submission.participant.participant_id ~ ')') if submission.participant else '' }}">
+      <button type="button"
+              class="btn btn-sm btn-success mr-2 js-initiate-call"
+              data-submission-id="{{ submission.id }}"
+              data-participant-id="{{ submission.participant.id if submission.participant else '' }}"
+              data-phone="{{ primary_dial_phone }}"
+              data-observer-name="{{ (submission.participant.name ~ ' (' ~ submission.participant.participant_id ~ ')') if submission.participant else '' }}">
         <i class="fa fa-phone mr-1"></i>{{ _('Call Observer') }} ({{ primary_dial_phone }})
       </button>
       {%- endif %}
-      <button type="button" class="btn btn-sm btn-outline-primary mr-2 js-open-pair-modal" data-toggle="modal"
-        data-target="#pairPhoneModal">
+      <button type="button" class="btn btn-sm btn-outline-primary mr-2 js-open-pair-modal" data-toggle="modal" data-target="#pairPhoneModal">
         <i class="fa fa-qrcode mr-1"></i>{{ _('Pair Phone') }}
       </button>
       {%- if submission.participant %}
-      <button type="button" class="btn btn-sm btn-outline-secondary mr-2" data-toggle="modal"
-        data-target="#addCallLogModal">
+      <button type="button" class="btn btn-sm btn-outline-secondary mr-2" data-toggle="modal" data-target="#addCallLogModal">
         <i class="fa fa-sticky-note-o mr-1"></i>{{ _('Add Note') }}
       </button>
       {%- endif %}
-      <button type="button" class="btn btn-sm btn-outline-secondary" id="refreshCallLogBtn"
-        title="{{ _('Refresh Call Log') }}">
+      <button type="button" class="btn btn-sm btn-outline-secondary" id="refreshCallLogBtn" title="{{ _('Refresh Call Log') }}">
         <i class="fa fa-refresh"></i>
       </button>
     </div>
@@ -94,10 +87,12 @@ submission.participant.primary_phone) else submission.last_phone_number) -%}
             {%- if call.resolved_phone_number %}
             <div class="small text-monospace text-muted">
               {{ call.resolved_phone_number }}
-              <button type="button" class="btn btn-link btn-sm p-0 ml-1 text-success js-initiate-call"
-                data-submission-id="{{ submission.id }}"
-                data-participant-id="{{ call.participant_id or (submission.participant.id if submission.participant else '') }}"
-                data-phone="{{ call.resolved_phone_number }}" title="{{ _('Redial via paired phone') }}">
+              <button type="button"
+                      class="btn btn-link btn-sm p-0 ml-1 text-success js-initiate-call"
+                      data-submission-id="{{ submission.id }}"
+                      data-participant-id="{{ call.participant_id or (submission.participant.id if submission.participant else '') }}"
+                      data-phone="{{ call.resolved_phone_number }}"
+                      title="{{ _('Redial via paired phone') }}">
                 <i class="fa fa-phone"></i>
               </button>
             </div>
@@ -106,8 +101,7 @@ submission.participant.primary_phone) else submission.last_phone_number) -%}
           <td class="align-middle text-monospace small">
             {%- if ts %}
             <div class="timestamp-date" data-timestamp="{{ ts|timestamp }}">{{ ts.strftime('%b %d, %Y') }}</div>
-            <div class="text-muted timestamp-time" data-timestamp="{{ ts|timestamp }}">{{ ts.strftime('%I:%M %p') }}
-            </div>
+            <div class="text-muted timestamp-time" data-timestamp="{{ ts|timestamp }}">{{ ts.strftime('%I:%M %p') }}</div>
             {%- else %}-{%- endif %}
           </td>
           <td class="align-middle text-center">
@@ -120,14 +114,16 @@ submission.participant.primary_phone) else submission.last_phone_number) -%}
           <td class="align-middle">
             {%- if call.has_audio %}
             <div class="d-flex align-items-center flex-wrap">
-              <audio controls preload="none" {%- if not can_download %} controlslist="nodownload"
-                oncontextmenu="return false;" {% endif %} class="mr-2" style="height: 34px; max-width: 260px;"
-                src="{{ url_for('calls.stream_call_audio', call_id=call.id) }}">
+              <audio controls preload="none"
+                     {%- if not can_download %} controlslist="nodownload" oncontextmenu="return false;"{% endif %}
+                     class="mr-2" style="height: 34px; max-width: 260px;"
+                     src="{{ url_for('calls.stream_call_audio', call_id=call.id) }}">
                 {{ _('Your browser does not support HTML5 audio.') }}
               </audio>
               {%- if can_download %}
               <a href="{{ url_for('calls.stream_call_audio', call_id=call.id, download=1) }}"
-                class="btn btn-sm btn-outline-secondary" title="{{ _('Download Recording (Admin Only)') }}">
+                 class="btn btn-sm btn-outline-secondary"
+                 title="{{ _('Download Recording (Admin Only)') }}">
                 <i class="fa fa-download"></i>
               </a>
               {%- endif %}
@@ -138,9 +134,9 @@ submission.participant.primary_phone) else submission.last_phone_number) -%}
             {%- elif not call.has_audio %}
             <span class="small text-muted">
               {%- if call.status == 'INITIATED' -%}
-              <em>{{ _('Waiting for phone to complete call & upload recording...') }}</em>
+                <em>{{ _('Waiting for phone to complete call & upload recording...') }}</em>
               {%- else -%}
-              <em>{{ _('No recording uploaded') }}</em>
+                <em>{{ _('No recording uploaded') }}</em>
               {%- endif -%}
             </span>
             {%- endif %}
@@ -159,8 +155,7 @@ submission.participant.primary_phone) else submission.last_phone_number) -%}
 
 {% macro render_pair_phone_modal_and_scripts(user) -%}
 {% if user and user.is_authenticated %}
-<div class="modal fade" id="pairPhoneModal" tabindex="-1" role="dialog" aria-labelledby="pairPhoneModalLabel"
-  aria-hidden="true">
+<div class="modal fade" id="pairPhoneModal" tabindex="-1" role="dialog" aria-labelledby="pairPhoneModalLabel" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered" role="document">
     <div class="modal-content">
       <div class="modal-header">
@@ -188,29 +183,25 @@ submission.participant.primary_phone) else submission.last_phone_number) -%}
               </button>
             </div>
             <div class="small text-warning bg-light border rounded px-2 py-1 mt-2">
-              <i class="fa fa-exclamation-triangle mr-1"></i>{{ _('Only one phone can be active per account. Scanning a
-              QR code on a second phone will prompt to replace this device and sign out the previous phone.') }}
+              <i class="fa fa-exclamation-triangle mr-1"></i>{{ _('Only one phone can be active per account. Scanning a QR code on a second phone will prompt to replace this device and sign out the previous phone.') }}
             </div>
           </div>
         </div>
 
         <div id="pairQrContainer" class="text-center">
           <p class="small text-muted mb-2">
-            {{ _('Open the Apollo Companion app on your Android phone and tap "Scan QR Code" to link your account for
-            one-click calling and automatic call recording upload.') }}
+            {{ _('Open the Apollo Companion app on your Android phone and tap "Scan QR Code" to link your account for one-click calling and automatic call recording upload.') }}
           </p>
           <div id="pairQrLoading" class="py-4">
             <div class="spinner-border text-primary" role="status"><span class="sr-only">Loading...</span></div>
           </div>
           <div id="pairQrReady" class="d-none">
-            <img id="pairQrImage" src="" alt="{{ _('Pairing QR Code') }}" class="img-fluid border rounded p-2 bg-white"
-              style="max-width: 240px;" />
+            <img id="pairQrImage" src="" alt="{{ _('Pairing QR Code') }}" class="img-fluid border rounded p-2 bg-white" style="max-width: 240px;" />
             <div class="small text-muted mt-2">
               {{ _('Server URL:') }} <code id="pairServerUrl"></code>
             </div>
             <div class="small text-muted mt-1">
-              {{ _('Expires in 15 minutes. You can also sign in manually in the app with your Apollo username/email and
-              password.') }}
+              {{ _('Expires in 15 minutes. You can also sign in manually in the app with your Apollo username/email and password.') }}
             </div>
           </div>
         </div>
@@ -225,8 +216,7 @@ submission.participant.primary_phone) else submission.last_phone_number) -%}
   </div>
 </div>
 
-<div class="modal fade" id="supervisorNudgeModal" tabindex="-1" role="dialog" data-backdrop="static"
-  data-keyboard="false" aria-labelledby="supervisorNudgeModalLabel" aria-hidden="true">
+<div class="modal fade" id="supervisorNudgeModal" tabindex="-1" role="dialog" data-backdrop="static" data-keyboard="false" aria-labelledby="supervisorNudgeModalLabel" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered" role="document">
     <div class="modal-content border-warning shadow">
       <div class="modal-header bg-warning text-dark" id="supervisorNudgeHeader">
@@ -236,8 +226,7 @@ submission.participant.primary_phone) else submission.last_phone_number) -%}
       </div>
       <div class="modal-body">
         <div class="small text-muted mb-2" id="supervisorNudgeMeta"></div>
-        <div class="p-3 bg-light border rounded" id="supervisorNudgeBody"
-          style="white-space: pre-wrap; font-size: 1rem;"></div>
+        <div class="p-3 bg-light border rounded" id="supervisorNudgeBody" style="white-space: pre-wrap; font-size: 1rem;"></div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-primary font-weight-bold" id="ackSupervisorNudgeBtn">
@@ -249,782 +238,773 @@ submission.participant.primary_phone) else submission.last_phone_number) -%}
 </div>
 
 <script type="text/javascript">
-  (function () {
-    var csrfMeta = document.querySelector('meta[name="csrf-token"]');
-    var csrfToken = csrfMeta ? csrfMeta.getAttribute('content') : '';
-    var pairPollTimer = null;
-    var callLogPollTimer = null;
+(function () {
+  var csrfMeta = document.querySelector('meta[name="csrf-token"]');
+  var csrfToken = csrfMeta ? csrfMeta.getAttribute('content') : '';
+  var pairPollTimer = null;
+  var callLogPollTimer = null;
 
-    function escapeHtml(value) {
-      var div = document.createElement('div');
-      div.textContent = value == null ? '' : String(value);
-      return div.innerHTML;
+  function escapeHtml(value) {
+    var div = document.createElement('div');
+    div.textContent = value == null ? '' : String(value);
+    return div.innerHTML;
+  }
+
+  function directionBadgeHtml(direction) {
+    if (direction === 'INCOMING') {
+      return '<span class="badge badge-info mr-1">&swarr; Incoming</span> ';
+    } else if (direction === 'OUTGOING_WEB') {
+      return '<span class="badge badge-primary mr-1">&nearr; Outgoing</span> ';
+    }
+    return '';
+  }
+
+  function statusBadgeHtml(status) {
+    if (status === 'COMPLETED') {
+      return '<span class="badge badge-pill badge-success">Completed</span>';
+    } else if (status === 'INITIATED') {
+      return '<span class="badge badge-pill badge-info"><i class="fa fa-spinner fa-spin mr-1"></i>Initiated</span>';
+    } else if (status === 'MISSED') {
+      return '<span class="badge badge-pill badge-warning">Missed</span>';
+    } else if (status === 'NO_ANSWER') {
+      return '<span class="badge badge-pill badge-warning">No Answer</span>';
+    } else if (status === 'FAILED') {
+      return '<span class="badge badge-pill badge-danger">Failed</span>';
+    }
+    return '<span class="badge badge-pill badge-secondary">Note</span>';
+  }
+
+  function formatTimestampParts(unixSeconds, isoText) {
+    if (window.moment && unixSeconds) {
+      var m = window.moment.unix(Number(unixSeconds));
+      return { date: m.format('ll'), time: m.format('LT') };
+    }
+    if (isoText) {
+      var d = new Date(isoText);
+      if (!isNaN(d.getTime())) {
+        return { date: d.toLocaleDateString(), time: d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) };
+      }
+    }
+    return { date: '-', time: '' };
+  }
+
+  function renderCallRowHtml(call, submissionId, canDownload) {
+    var tsParts = formatTimestampParts(call.timestamp_unix, call.timestamp);
+    var clerkLine = '<div><strong>' + escapeHtml(call.clerk_name || call.clerk_email || '-') + '</strong></div>';
+    if (call.clerk_email && call.clerk_name && call.clerk_name !== call.clerk_email) {
+      clerkLine += '<div class="small text-muted text-monospace">' + escapeHtml(call.clerk_email) + '</div>';
     }
 
-    function directionBadgeHtml(direction) {
-      if (direction === 'INCOMING') {
-        return '<span class="badge badge-info mr-1">&swarr; Incoming</span> ';
-      } else if (direction === 'OUTGOING_DIRECT') {
-        return '<span class="badge badge-dark mr-1">&nearr; Outgoing (Phone)</span> ';
-      } else if (direction === 'OUTGOING_WEB') {
-        return '<span class="badge badge-primary mr-1">&nearr; Outgoing (Web)</span> ';
+    var obsLine = '<div>' + escapeHtml(call.observer_name || 'Observer') + '</div>';
+    if (call.phone_number) {
+      obsLine += '<div class="small text-monospace text-muted">' + escapeHtml(call.phone_number) +
+        ' <button type="button" class="btn btn-link btn-sm p-0 ml-1 text-success js-initiate-call"' +
+        ' data-submission-id="' + escapeHtml(submissionId || call.submission_id || '') + '"' +
+        ' data-participant-id="' + escapeHtml(call.participant_id || '') + '"' +
+        ' data-phone="' + escapeHtml(call.phone_number) + '" title="Redial">' +
+        '<i class="fa fa-phone"></i></button></div>';
+    }
+
+    var mediaHtml = '';
+    if (call.has_audio && call.audio_url) {
+      var audioLockAttrs = canDownload ? '' : ' controlslist="nodownload" oncontextmenu="return false;"';
+      mediaHtml += '<div class="d-flex align-items-center flex-wrap">' +
+        '<audio controls preload="none"' + audioLockAttrs + ' class="mr-2" style="height: 34px; max-width: 260px;" src="' + escapeHtml(call.audio_url) + '"></audio>';
+      if (canDownload && call.download_url) {
+        mediaHtml += '<a href="' + escapeHtml(call.download_url) + '" class="btn btn-sm btn-outline-secondary" title="Download Recording (Admin Only)"><i class="fa fa-download"></i></a>';
       }
-
-      function directionBadgeHtml(direction) {
-        if (direction === 'INCOMING') {
-          return '<span class="badge badge-info mr-1">&swarr; Incoming</span> ';
-        } else if (direction === 'OUTGOING_WEB') {
-          return '<span class="badge badge-primary mr-1">&nearr; Outgoing</span> ';
-        }
-        return '';
+      mediaHtml += '</div>';
+    }
+    if (call.description) {
+      mediaHtml += '<div class="small ' + (call.has_audio ? 'mt-1 text-muted' : '') + '">' + escapeHtml(call.description) + '</div>';
+    } else if (!call.has_audio) {
+      if (call.status === 'INITIATED') {
+        mediaHtml += '<span class="small text-muted"><em>Waiting for phone to complete call &amp; upload recording...</em></span>';
+      } else {
+        mediaHtml += '<span class="small text-muted"><em>No recording uploaded</em></span>';
       }
+    }
 
-      function statusBadgeHtml(status) {
-        if (status === 'COMPLETED') {
-          return '<span class="badge badge-pill badge-success">Completed</span>';
-        } else if (status === 'INITIATED') {
-          return '<span class="badge badge-pill badge-info"><i class="fa fa-spinner fa-spin mr-1"></i>Initiated</span>';
-        } else if (status === 'MISSED') {
-          return '<span class="badge badge-pill badge-warning">Missed</span>';
-        } else if (status === 'NO_ANSWER') {
-          return '<span class="badge badge-pill badge-warning">No Answer</span>';
-        } else if (status === 'FAILED') {
-          return '<span class="badge badge-pill badge-danger">Failed</span>';
-        }
-        return '<span class="badge badge-pill badge-secondary">Note</span>';
+    return '<tr data-call-id="' + escapeHtml(call.id) + '" data-call-status="' + escapeHtml(call.status || 'NOTE') + '">' +
+      '<td class="align-middle">' + clerkLine + '</td>' +
+      '<td class="align-middle">' + obsLine + '</td>' +
+      '<td class="align-middle text-monospace small"><div>' + escapeHtml(tsParts.date) + '</div><div class="text-muted">' + escapeHtml(tsParts.time) + '</div></td>' +
+      '<td class="align-middle text-center">' + directionBadgeHtml(call.call_direction) + statusBadgeHtml(call.status) + '</td>' +
+      '<td class="align-middle text-right text-monospace">' + escapeHtml(call.formatted_duration || '-') + '</td>' +
+      '<td class="align-middle">' + mediaHtml + '</td>' +
+      '</tr>';
+  }
+
+  function updatePairingBadges(statusData) {
+    var pills = document.querySelectorAll('.js-paired-device-text');
+    var navDot = document.getElementById('navPairedPhoneDot');
+    var card = document.getElementById('pairedDeviceCard');
+    var nameEl = document.getElementById('pairedDeviceName');
+    var metaEl = document.getElementById('pairedDeviceMeta');
+
+    if (statusData && statusData.paired && statusData.device) {
+      var dev = statusData.device;
+      var label = 'Paired: ' + dev.device_name + (dev.has_fcm_token ? '' : ' (syncing push...)');
+      pills.forEach(function (el) { el.textContent = label; });
+      if (navDot) {
+        navDot.classList.remove('text-muted');
+        navDot.classList.add('text-success');
       }
-
-      function formatTimestampParts(unixSeconds, isoText) {
-        if (window.moment && unixSeconds) {
-          var m = window.moment.unix(Number(unixSeconds));
-          return { date: m.format('ll'), time: m.format('LT') };
-        }
-        if (isoText) {
-          var d = new Date(isoText);
-          if (!isNaN(d.getTime())) {
-            return { date: d.toLocaleDateString(), time: d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) };
-          }
-        }
-        return { date: '-', time: '' };
-      }
-
-      function renderCallRowHtml(call, submissionId, canDownload) {
-        var tsParts = formatTimestampParts(call.timestamp_unix, call.timestamp);
-        var clerkLine = '<div><strong>' + escapeHtml(call.clerk_name || call.clerk_email || '-') + '</strong></div>';
-        if (call.clerk_email && call.clerk_name && call.clerk_name !== call.clerk_email) {
-          clerkLine += '<div class="small text-muted text-monospace">' + escapeHtml(call.clerk_email) + '</div>';
-        }
-
-        var obsLine = '<div>' + escapeHtml(call.observer_name || 'Observer') + '</div>';
-        if (call.phone_number) {
-          obsLine += '<div class="small text-monospace text-muted">' + escapeHtml(call.phone_number) +
-            ' <button type="button" class="btn btn-link btn-sm p-0 ml-1 text-success js-initiate-call"' +
-            ' data-submission-id="' + escapeHtml(submissionId || call.submission_id || '') + '"' +
-            ' data-participant-id="' + escapeHtml(call.participant_id || '') + '"' +
-            ' data-phone="' + escapeHtml(call.phone_number) + '" title="Redial">' +
-            '<i class="fa fa-phone"></i></button></div>';
-        }
-
-        var mediaHtml = '';
-        if (call.has_audio && call.audio_url) {
-          var audioLockAttrs = canDownload ? '' : ' controlslist="nodownload" oncontextmenu="return false;"';
-          mediaHtml += '<div class="d-flex align-items-center flex-wrap">' +
-            '<audio controls preload="none"' + audioLockAttrs + ' class="mr-2" style="height: 34px; max-width: 260px;" src="' + escapeHtml(call.audio_url) + '"></audio>';
-          if (canDownload && call.download_url) {
-            mediaHtml += '<a href="' + escapeHtml(call.download_url) + '" class="btn btn-sm btn-outline-secondary" title="Download Recording (Admin Only)"><i class="fa fa-download"></i></a>';
-          }
-          mediaHtml += '</div>';
-        }
-        if (call.description) {
-          mediaHtml += '<div class="small ' + (call.has_audio ? 'mt-1 text-muted' : '') + '">' + escapeHtml(call.description) + '</div>';
-        } else if (!call.has_audio) {
-          if (call.status === 'INITIATED') {
-            mediaHtml += '<span class="small text-muted"><em>Waiting for phone to complete call &amp; upload recording...</em></span>';
-          } else {
-            mediaHtml += '<span class="small text-muted"><em>No recording uploaded</em></span>';
-          }
-        }
-
-        return '<tr data-call-id="' + escapeHtml(call.id) + '" data-call-status="' + escapeHtml(call.status || 'NOTE') + '">' +
-          '<td class="align-middle">' + clerkLine + '</td>' +
-          '<td class="align-middle">' + obsLine + '</td>' +
-          '<td class="align-middle text-monospace small"><div>' + escapeHtml(tsParts.date) + '</div><div class="text-muted">' + escapeHtml(tsParts.time) + '</div></td>' +
-          '<td class="align-middle text-center">' + directionBadgeHtml(call.call_direction) + statusBadgeHtml(call.status) + '</td>' +
-          '<td class="align-middle text-right text-monospace">' + escapeHtml(call.formatted_duration || '-') + '</td>' +
-          '<td class="align-middle">' + mediaHtml + '</td>' +
-          '</tr>';
-      }
-
-      function updatePairingBadges(statusData) {
-        var pills = document.querySelectorAll('.js-paired-device-text');
-        var navDot = document.getElementById('navPairedPhoneDot');
-        var card = document.getElementById('pairedDeviceCard');
-        var nameEl = document.getElementById('pairedDeviceName');
-        var metaEl = document.getElementById('pairedDeviceMeta');
-
-        if (statusData && statusData.paired && statusData.device) {
-          var dev = statusData.device;
-          var label = 'Paired: ' + dev.device_name + (dev.has_fcm_token ? '' : ' (syncing push...)');
-          pills.forEach(function (el) { el.textContent = label; });
-          if (navDot) {
-            navDot.classList.remove('text-muted');
-            navDot.classList.add('text-success');
-          }
-          if (card) {
-            card.classList.remove('d-none');
-            if (nameEl) nameEl.textContent = dev.device_name;
-            if (metaEl) {
-              var fcmState = dev.has_fcm_token ? 'FCM push active' : 'Waiting for FCM token';
-              metaEl.textContent = fcmState;
-            }
-          }
-        } else {
-          pills.forEach(function (el) { el.textContent = 'No phone paired — click to pair'; });
-          if (navDot) {
-            navDot.classList.remove('text-success');
-            navDot.classList.add('text-muted');
-          }
-          if (card) card.classList.add('d-none');
+      if (card) {
+        card.classList.remove('d-none');
+        if (nameEl) nameEl.textContent = dev.device_name;
+        if (metaEl) {
+          var fcmState = dev.has_fcm_token ? 'FCM push active' : 'Waiting for FCM token';
+          metaEl.textContent = fcmState;
         }
       }
-
-      function fetchDeviceStatus(callback) {
-        fetch("{{ url_for('calls.device_status') }}", {
-          credentials: 'same-origin',
-          headers: { 'Accept': 'application/json' }
-        })
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (data) {
-            if (data) {
-              updatePairingBadges(data);
-              if (callback) callback(data);
-            }
-          })
-          .catch(function () { });
+    } else {
+      pills.forEach(function (el) { el.textContent = 'No phone paired — click to pair'; });
+      if (navDot) {
+        navDot.classList.remove('text-success');
+        navDot.classList.add('text-muted');
       }
+      if (card) card.classList.add('d-none');
+    }
+  }
 
-      function generatePairingQr() {
-        var loadingEl = document.getElementById('pairQrLoading');
-        var readyEl = document.getElementById('pairQrReady');
-        var alertEl = document.getElementById('pairModalAlert');
-        if (loadingEl) loadingEl.classList.remove('d-none');
-        if (readyEl) readyEl.classList.add('d-none');
-        if (alertEl) alertEl.classList.add('d-none');
+  function fetchDeviceStatus(callback) {
+    fetch("{{ url_for('calls.device_status') }}", {
+      credentials: 'same-origin',
+      headers: { 'Accept': 'application/json' }
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (data) {
+          updatePairingBadges(data);
+          if (callback) callback(data);
+        }
+      })
+      .catch(function () {});
+  }
 
-        fetch("{{ url_for('calls.create_device_pairing_token') }}", {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: {
-            'Accept': 'application/json',
-            'Content-Type': 'application/json',
-            'X-CSRFToken': csrfToken
-          },
-          body: JSON.stringify({ client_base_url: window.location.origin })
-        })
-          .then(function (r) { return r.json(); })
-          .then(function (data) {
-            if (loadingEl) loadingEl.classList.add('d-none');
-            if (data && data.status === 'ok') {
-              var img = document.getElementById('pairQrImage');
-              var urlCode = document.getElementById('pairServerUrl');
-              if (img) img.src = data.qr_image_data_url;
-              if (urlCode) urlCode.textContent = data.base_url;
-              if (readyEl) readyEl.classList.remove('d-none');
-            } else if (alertEl) {
-              alertEl.className = 'alert alert-danger py-2';
-              alertEl.textContent = (data && data.message) || 'Could not generate pairing QR code.';
-            }
-          })
-          .catch(function () {
-            if (loadingEl) loadingEl.classList.add('d-none');
-            if (alertEl) {
-              alertEl.className = 'alert alert-danger py-2';
-              alertEl.textContent = 'Network error while generating pairing QR code.';
-            }
-          });
+  function generatePairingQr() {
+    var loadingEl = document.getElementById('pairQrLoading');
+    var readyEl = document.getElementById('pairQrReady');
+    var alertEl = document.getElementById('pairModalAlert');
+    if (loadingEl) loadingEl.classList.remove('d-none');
+    if (readyEl) readyEl.classList.add('d-none');
+    if (alertEl) alertEl.classList.add('d-none');
+
+    fetch("{{ url_for('calls.create_device_pairing_token') }}", {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'X-CSRFToken': csrfToken
+      },
+      body: JSON.stringify({ client_base_url: window.location.origin })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (loadingEl) loadingEl.classList.add('d-none');
+        if (data && data.status === 'ok') {
+          var img = document.getElementById('pairQrImage');
+          var urlCode = document.getElementById('pairServerUrl');
+          if (img) img.src = data.qr_image_data_url;
+          if (urlCode) urlCode.textContent = data.base_url;
+          if (readyEl) readyEl.classList.remove('d-none');
+        } else if (alertEl) {
+          alertEl.className = 'alert alert-danger py-2';
+          alertEl.textContent = (data && data.message) || 'Could not generate pairing QR code.';
+        }
+      })
+      .catch(function () {
+        if (loadingEl) loadingEl.classList.add('d-none');
+        if (alertEl) {
+          alertEl.className = 'alert alert-danger py-2';
+          alertEl.textContent = 'Network error while generating pairing QR code.';
+        }
+      });
+  }
+
+  function showCallBanner(level, text) {
+    var banner = document.getElementById('callActionBanner');
+    if (!banner) {
+      if (level === 'danger') window.alert(text);
+      return;
+    }
+    banner.className = 'alert alert-' + level + ' py-2 mb-2';
+    banner.textContent = text;
+  }
+
+  function refreshSubmissionCalls() {
+    var root = document.getElementById('companionCallLogRoot');
+    if (!root) return;
+    var submissionId = root.getAttribute('data-submission-id');
+    var canDownload = root.getAttribute('data-can-download') === '1';
+    if (!submissionId) return;
+
+    // Do not interrupt if an audio element is actively playing
+    var activePlayers = root.querySelectorAll('audio');
+    for (var i = 0; i < activePlayers.length; i++) {
+      if (!activePlayers[i].paused) {
+        return;
       }
+    }
 
-      function showCallBanner(level, text) {
-        var banner = document.getElementById('callActionBanner');
-        if (!banner) {
-          if (level === 'danger') window.alert(text);
+    fetch('/api/submissions/' + encodeURIComponent(submissionId) + '/calls', {
+      credentials: 'same-origin',
+      headers: { 'Accept': 'application/json' }
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || !Array.isArray(data.calls)) return;
+        var tbody = document.getElementById('callLogTableBody');
+        if (!tbody) return;
+        if (data.calls.length === 0) {
+          tbody.innerHTML = '<tr class="table-warning js-empty-calllog-row"><td class="text-center text-muted" colspan="6">No Calls Logged Yet</td></tr>';
+          stopCallLogPolling();
           return;
         }
-        banner.className = 'alert alert-' + level + ' py-2 mb-2';
-        banner.textContent = text;
-      }
+        var html = '';
+        var hasInitiated = false;
+        data.calls.forEach(function (c) {
+          if (c.status === 'INITIATED') hasInitiated = true;
+          html += renderCallRowHtml(c, submissionId, canDownload);
+        });
+        tbody.innerHTML = html;
+        if (hasInitiated) {
+          ensureCallLogPolling();
+        } else {
+          stopCallLogPolling();
+        }
+      })
+      .catch(function () {});
+  }
 
-      function refreshSubmissionCalls() {
-        var root = document.getElementById('companionCallLogRoot');
-        if (!root) return;
-        var submissionId = root.getAttribute('data-submission-id');
-        var canDownload = root.getAttribute('data-can-download') === '1';
-        if (!submissionId) return;
+  function ensureCallLogPolling() {
+    if (callLogPollTimer) return;
+    callLogPollTimer = window.setInterval(refreshSubmissionCalls, 5000);
+  }
 
-        // Do not interrupt if an audio element is actively playing
-        var activePlayers = root.querySelectorAll('audio');
-        for (var i = 0; i < activePlayers.length; i++) {
-          if (!activePlayers[i].paused) {
-            return;
+  function stopCallLogPolling() {
+    if (callLogPollTimer) {
+      window.clearInterval(callLogPollTimer);
+      callLogPollTimer = null;
+    }
+  }
+
+  function initiateCompanionCall(btn) {
+    var submissionId = btn.getAttribute('data-submission-id') || '';
+    var participantId = btn.getAttribute('data-participant-id') || '';
+    var phone = btn.getAttribute('data-phone') || '';
+
+    // Switch to Call Log tab if present on checklists/surveys so clerk sees live progress
+    var callTab = document.getElementById('calllog-tab');
+    if (callTab && window.jQuery) {
+      window.jQuery(callTab).tab('show');
+    }
+
+    btn.disabled = true;
+    showCallBanner('info', 'Sending call trigger (' + phone + ') to your paired Android phone...');
+
+    fetch("{{ url_for('calls.initiate_call') }}", {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'X-CSRFToken': csrfToken
+      },
+      body: JSON.stringify({
+        submission_id: submissionId || null,
+        participant_id: participantId || null,
+        phone_number: phone
+      })
+    })
+      .then(function (resp) {
+        return resp.json().then(function (body) {
+          return { status: resp.status, body: body };
+        });
+      })
+      .then(function (result) {
+        btn.disabled = false;
+        var data = result.body || {};
+        if (result.status === 409 && data.code === 'NO_PAIRED_DEVICE') {
+          showCallBanner('warning', data.message || 'Please pair your Android phone first.');
+          if (window.jQuery) {
+            window.jQuery('#pairPhoneModal').modal('show');
           }
+          return;
         }
-
-        fetch('/api/submissions/' + encodeURIComponent(submissionId) + '/calls', {
-          credentials: 'same-origin',
-          headers: { 'Accept': 'application/json' }
-        })
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (data) {
-            if (!data || !Array.isArray(data.calls)) return;
-            var tbody = document.getElementById('callLogTableBody');
-            if (!tbody) return;
-            if (data.calls.length === 0) {
-              tbody.innerHTML = '<tr class="table-warning js-empty-calllog-row"><td class="text-center text-muted" colspan="6">No Calls Logged Yet</td></tr>';
-              stopCallLogPolling();
-              return;
-            }
-            var html = '';
-            var hasInitiated = false;
-            data.calls.forEach(function (c) {
-              if (c.status === 'INITIATED') hasInitiated = true;
-              html += renderCallRowHtml(c, submissionId, canDownload);
-            });
-            tbody.innerHTML = html;
-            if (hasInitiated) {
-              ensureCallLogPolling();
-            } else {
-              stopCallLogPolling();
-            }
-          })
-          .catch(function () { });
-      }
-
-      function ensureCallLogPolling() {
-        if (callLogPollTimer) return;
-        callLogPollTimer = window.setInterval(refreshSubmissionCalls, 5000);
-      }
-
-      function stopCallLogPolling() {
-        if (callLogPollTimer) {
-          window.clearInterval(callLogPollTimer);
-          callLogPollTimer = null;
+        if (result.status >= 400 || data.status === 'error') {
+          showCallBanner('danger', data.message || 'Could not initiate call.');
+          refreshSubmissionCalls();
+          return;
         }
-      }
-
-      function initiateCompanionCall(btn) {
-        var submissionId = btn.getAttribute('data-submission-id') || '';
-        var participantId = btn.getAttribute('data-participant-id') || '';
-        var phone = btn.getAttribute('data-phone') || '';
-
-        // Switch to Call Log tab if present on checklists/surveys so clerk sees live progress
-        var callTab = document.getElementById('calllog-tab');
-        if (callTab && window.jQuery) {
-          window.jQuery(callTab).tab('show');
+        if (data.warning) {
+          showCallBanner('warning', data.warning + ' (Queued for active companion app pickup.)');
+        } else {
+          showCallBanner('success', 'Call trigger sent to your paired phone (' + phone + '). Recording will appear automatically once the call ends.');
         }
+        refreshSubmissionCalls();
+        ensureCallLogPolling();
+      })
+      .catch(function () {
+        btn.disabled = false;
+        showCallBanner('danger', 'Network error while initiating call.');
+      });
+  }
 
-        btn.disabled = true;
-        showCallBanner('info', 'Sending call trigger (' + phone + ') to your paired Android phone...');
+  function initCompanionPhone() {
+    fetchDeviceStatus();
 
-        fetch("{{ url_for('calls.initiate_call') }}", {
+    var root = document.getElementById('companionCallLogRoot');
+    if (root && root.querySelector('tr[data-call-status="INITIATED"]')) {
+      ensureCallLogPolling();
+    }
+
+    var refreshBtn = document.getElementById('refreshCallLogBtn');
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', function () {
+        refreshSubmissionCalls();
+      });
+    }
+
+    var regenBtn = document.getElementById('regeneratePairQrBtn');
+    if (regenBtn) {
+      regenBtn.addEventListener('click', function () {
+        generatePairingQr();
+      });
+    }
+
+    var unpairBtn = document.getElementById('unpairDeviceBtn');
+    if (unpairBtn) {
+      unpairBtn.addEventListener('click', function () {
+        if (!window.confirm('Unpair your connected Android phone?')) return;
+        fetch("{{ url_for('calls.unpair_device') }}", {
           method: 'POST',
           credentials: 'same-origin',
           headers: {
             'Accept': 'application/json',
-            'Content-Type': 'application/json',
             'X-CSRFToken': csrfToken
-          },
-          body: JSON.stringify({
-            submission_id: submissionId || null,
-            participant_id: participantId || null,
-            phone_number: phone
-          })
+          }
         })
-          .then(function (resp) {
-            return resp.json().then(function (body) {
-              return { status: resp.status, body: body };
-            });
-          })
-          .then(function (result) {
-            btn.disabled = false;
-            var data = result.body || {};
-            if (result.status === 409 && data.code === 'NO_PAIRED_DEVICE') {
-              showCallBanner('warning', data.message || 'Please pair your Android phone first.');
-              if (window.jQuery) {
-                window.jQuery('#pairPhoneModal').modal('show');
-              }
-              return;
-            }
-            if (result.status >= 400 || data.status === 'error') {
-              showCallBanner('danger', data.message || 'Could not initiate call.');
-              refreshSubmissionCalls();
-              return;
-            }
-            if (data.warning) {
-              showCallBanner('warning', data.warning + ' (Queued for active companion app pickup.)');
-            } else {
-              showCallBanner('success', 'Call trigger sent to your paired phone (' + phone + '). Recording will appear automatically once the call ends.');
-            }
-            refreshSubmissionCalls();
-            ensureCallLogPolling();
-          })
-          .catch(function () {
-            btn.disabled = false;
-            showCallBanner('danger', 'Network error while initiating call.');
-          });
-      }
-
-      function initCompanionPhone() {
-        fetchDeviceStatus();
-
-        var root = document.getElementById('companionCallLogRoot');
-        if (root && root.querySelector('tr[data-call-status="INITIATED"]')) {
-          ensureCallLogPolling();
-        }
-
-        var refreshBtn = document.getElementById('refreshCallLogBtn');
-        if (refreshBtn) {
-          refreshBtn.addEventListener('click', function () {
-            refreshSubmissionCalls();
-          });
-        }
-
-        var regenBtn = document.getElementById('regeneratePairQrBtn');
-        if (regenBtn) {
-          regenBtn.addEventListener('click', function () {
-            generatePairingQr();
-          });
-        }
-
-        var unpairBtn = document.getElementById('unpairDeviceBtn');
-        if (unpairBtn) {
-          unpairBtn.addEventListener('click', function () {
-            if (!window.confirm('Unpair your connected Android phone?')) return;
-            fetch("{{ url_for('calls.unpair_device') }}", {
-              method: 'POST',
-              credentials: 'same-origin',
-              headers: {
-                'Accept': 'application/json',
-                'X-CSRFToken': csrfToken
-              }
-            })
-              .then(function () {
-                fetchDeviceStatus();
-                generatePairingQr();
-              });
-          });
-        }
-
-        document.addEventListener('click', function (evt) {
-          var pairTrigger = evt.target.closest('.js-open-pair-modal');
-          if (pairTrigger) {
-            evt.preventDefault();
-            if (window.jQuery) {
-              window.jQuery('#pairPhoneModal').modal('show');
-            }
-            return;
-          }
-
-          var callBtn = evt.target.closest('.js-initiate-call');
-          if (callBtn) {
-            evt.preventDefault();
-            initiateCompanionCall(callBtn);
-          }
-        });
-
-        if (window.jQuery) {
-          window.jQuery('#pairPhoneModal').on('shown.bs.modal', function () {
+          .then(function () {
             fetchDeviceStatus();
             generatePairingQr();
-            if (!pairPollTimer) {
-              pairPollTimer = window.setInterval(fetchDeviceStatus, 3000);
-            }
           });
-          window.jQuery('#pairPhoneModal').on('hidden.bs.modal', function () {
-            if (pairPollTimer) {
-              window.clearInterval(pairPollTimer);
-              pairPollTimer = null;
-            }
-          });
+      });
+    }
+
+    document.addEventListener('click', function (evt) {
+      var pairTrigger = evt.target.closest('.js-open-pair-modal');
+      if (pairTrigger) {
+        evt.preventDefault();
+        if (window.jQuery) {
+          window.jQuery('#pairPhoneModal').modal('show');
         }
-
-        initLiveClerkPresenceAndNudges();
+        return;
       }
 
-      var pageOpenedAtMs = Date.now();
-      var lastInteractionAtMs = Date.now();
-      var activeNudgeQueue = [];
-      var currentlyDisplayedNudge = null;
-      var heartbeatTimer = null;
-      var tabBroadcastTimer = null;
+      var callBtn = evt.target.closest('.js-initiate-call');
+      if (callBtn) {
+        evt.preventDefault();
+        initiateCompanionCall(callBtn);
+      }
+    });
 
-      var myTabId = 't_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
-      var peerTabsMap = {};
-      var monitorChannel = (typeof window.BroadcastChannel === 'function')
-        ? new window.BroadcastChannel('apollo_clerk_monitor_v1')
-        : null;
-      var LEADER_LEASE_KEY = 'apollo_mon_leader_v1';
-      var LEADER_LEASE_MS = 28000;
-      var lastLeaderSendMs = 0;
-
-      function readAuthoritativePageContext() {
-        var ctxEl = document.getElementById('apolloMonitorPageContext');
-        if (ctxEl) {
-          var kind = ctxEl.getAttribute('data-page-kind') || 'other';
-          var subRaw = ctxEl.getAttribute('data-submission-id');
-          var formRaw = ctxEl.getAttribute('data-form-id');
-          var lbl = ctxEl.getAttribute('data-page-label') || document.title || '';
-          return {
-            page_kind: kind,
-            submission_id: subRaw ? (parseInt(subRaw, 10) || null) : null,
-            form_id: formRaw ? (parseInt(formRaw, 10) || null) : null,
-            page_label: lbl.slice(0, 140)
-          };
+    if (window.jQuery) {
+      window.jQuery('#pairPhoneModal').on('shown.bs.modal', function () {
+        fetchDeviceStatus();
+        generatePairingQr();
+        if (!pairPollTimer) {
+          pairPollTimer = window.setInterval(fetchDeviceStatus, 3000);
         }
-        var root = document.getElementById('companionCallLogRoot');
-        if (root && root.getAttribute('data-submission-id')) {
-          var sid = parseInt(root.getAttribute('data-submission-id'), 10) || null;
-          return {
-            page_kind: sid ? 'submission' : 'other',
-            submission_id: sid,
-            form_id: null,
-            page_label: (document.title || '').slice(0, 140)
-          };
+      });
+      window.jQuery('#pairPhoneModal').on('hidden.bs.modal', function () {
+        if (pairPollTimer) {
+          window.clearInterval(pairPollTimer);
+          pairPollTimer = null;
         }
-        var path = window.location.pathname || '/';
-        var isDash = (path === '/' || path.indexOf('/dashboard') === 0);
-        return {
-          page_kind: isDash ? 'dashboard' : 'other',
-          submission_id: null,
-          form_id: null,
-          page_label: (document.title || path).slice(0, 140)
-        };
-      }
+      });
+    }
 
-      function buildLocalTabDescriptor() {
-        var ctx = readAuthoritativePageContext();
-        var idleSec = Math.max(0, Math.floor((Date.now() - lastInteractionAtMs) / 1000));
-        var isVisible = !document.hidden;
-        var hasFocus = isVisible && (typeof document.hasFocus === 'function' ? document.hasFocus() : true);
-        return {
-          tab_id: myTabId,
-          page_kind: ctx.page_kind,
-          page_path: window.location.pathname || '/',
-          page_label: ctx.page_label,
-          submission_id: ctx.submission_id,
-          form_id: ctx.form_id,
-          focused: hasFocus,
-          visible: isVisible,
-          idle_seconds: idleSec,
-          opened_ts: Math.floor(pageOpenedAtMs / 1000),
-          local_ts: Date.now()
-        };
-      }
+    initLiveClerkPresenceAndNudges();
+  }
 
-      function broadcastMyTabState() {
-        if (!monitorChannel) return;
-        try {
-          monitorChannel.postMessage({ type: 'TAB_STATE', tab: buildLocalTabDescriptor() });
-        } catch (e) { }
-      }
+  var pageOpenedAtMs = Date.now();
+  var lastInteractionAtMs = Date.now();
+  var activeNudgeQueue = [];
+  var currentlyDisplayedNudge = null;
+  var heartbeatTimer = null;
+  var tabBroadcastTimer = null;
 
-      function tryAcquireOrRenewLeadership() {
-        if (!monitorChannel) return true; // Fallback when BroadcastChannel is unsupported
-        var now = Date.now();
-        try {
-          var raw = window.localStorage.getItem(LEADER_LEASE_KEY);
-          var lease = raw ? JSON.parse(raw) : null;
-          if (!lease || !lease.tab_id || Number(lease.expires_at || 0) <= now || lease.tab_id === myTabId) {
-            window.localStorage.setItem(
-              LEADER_LEASE_KEY,
-              JSON.stringify({ tab_id: myTabId, expires_at: now + LEADER_LEASE_MS })
-            );
-            var verifyRaw = window.localStorage.getItem(LEADER_LEASE_KEY);
-            var verify = verifyRaw ? JSON.parse(verifyRaw) : null;
-            return Boolean(verify && verify.tab_id === myTabId);
-          }
-          return false;
-        } catch (e) {
-          return true;
-        }
-      }
+  var myTabId = 't_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
+  var peerTabsMap = {};
+  var monitorChannel = (typeof window.BroadcastChannel === 'function')
+    ? new window.BroadcastChannel('apollo_clerk_monitor_v1')
+    : null;
+  var LEADER_LEASE_KEY = 'apollo_mon_leader_v1';
+  var LEADER_LEASE_MS = 28000;
+  var lastLeaderSendMs = 0;
 
-      function releaseLeadershipIfMine() {
-        try {
-          var raw = window.localStorage.getItem(LEADER_LEASE_KEY);
-          var lease = raw ? JSON.parse(raw) : null;
-          if (lease && lease.tab_id === myTabId) {
-            window.localStorage.removeItem(LEADER_LEASE_KEY);
-          }
-        } catch (e) { }
+  function readAuthoritativePageContext() {
+    var ctxEl = document.getElementById('apolloMonitorPageContext');
+    if (ctxEl) {
+      var kind = ctxEl.getAttribute('data-page-kind') || 'other';
+      var subRaw = ctxEl.getAttribute('data-submission-id');
+      var formRaw = ctxEl.getAttribute('data-form-id');
+      var lbl = ctxEl.getAttribute('data-page-label') || document.title || '';
+      return {
+        page_kind: kind,
+        submission_id: subRaw ? (parseInt(subRaw, 10) || null) : null,
+        form_id: formRaw ? (parseInt(formRaw, 10) || null) : null,
+        page_label: lbl.slice(0, 140)
+      };
+    }
+    var root = document.getElementById('companionCallLogRoot');
+    if (root && root.getAttribute('data-submission-id')) {
+      var sid = parseInt(root.getAttribute('data-submission-id'), 10) || null;
+      return {
+        page_kind: sid ? 'submission' : 'other',
+        submission_id: sid,
+        form_id: null,
+        page_label: (document.title || '').slice(0, 140)
+      };
+    }
+    var path = window.location.pathname || '/';
+    var isDash = (path === '/' || path.indexOf('/dashboard') === 0);
+    return {
+      page_kind: isDash ? 'dashboard' : 'other',
+      submission_id: null,
+      form_id: null,
+      page_label: (document.title || path).slice(0, 140)
+    };
+  }
+
+  function buildLocalTabDescriptor() {
+    var ctx = readAuthoritativePageContext();
+    var idleSec = Math.max(0, Math.floor((Date.now() - lastInteractionAtMs) / 1000));
+    var isVisible = !document.hidden;
+    var hasFocus = isVisible && (typeof document.hasFocus === 'function' ? document.hasFocus() : true);
+    return {
+      tab_id: myTabId,
+      page_kind: ctx.page_kind,
+      page_path: window.location.pathname || '/',
+      page_label: ctx.page_label,
+      submission_id: ctx.submission_id,
+      form_id: ctx.form_id,
+      focused: hasFocus,
+      visible: isVisible,
+      idle_seconds: idleSec,
+      opened_ts: Math.floor(pageOpenedAtMs / 1000),
+      local_ts: Date.now()
+    };
+  }
+
+  function broadcastMyTabState() {
+    if (!monitorChannel) return;
+    try {
+      monitorChannel.postMessage({ type: 'TAB_STATE', tab: buildLocalTabDescriptor() });
+    } catch (e) {}
+  }
+
+  function tryAcquireOrRenewLeadership() {
+    if (!monitorChannel) return true; // Fallback when BroadcastChannel is unsupported
+    var now = Date.now();
+    try {
+      var raw = window.localStorage.getItem(LEADER_LEASE_KEY);
+      var lease = raw ? JSON.parse(raw) : null;
+      if (!lease || !lease.tab_id || Number(lease.expires_at || 0) <= now || lease.tab_id === myTabId) {
+        window.localStorage.setItem(
+          LEADER_LEASE_KEY,
+          JSON.stringify({ tab_id: myTabId, expires_at: now + LEADER_LEASE_MS })
+        );
+        var verifyRaw = window.localStorage.getItem(LEADER_LEASE_KEY);
+        var verify = verifyRaw ? JSON.parse(verifyRaw) : null;
+        return Boolean(verify && verify.tab_id === myTabId);
+      }
+      return false;
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function releaseLeadershipIfMine() {
+    try {
+      var raw = window.localStorage.getItem(LEADER_LEASE_KEY);
+      var lease = raw ? JSON.parse(raw) : null;
+      if (lease && lease.tab_id === myTabId) {
+        window.localStorage.removeItem(LEADER_LEASE_KEY);
+      }
+    } catch (e) {}
+    if (monitorChannel) {
+      try {
+        monitorChannel.postMessage({ type: 'TAB_CLOSE', tab_id: myTabId });
+      } catch (e) {}
+    }
+  }
+
+  function collectAllBrowserTabs() {
+    var now = Date.now();
+    var myTab = buildLocalTabDescriptor();
+    var list = [myTab];
+    Object.keys(peerTabsMap).forEach(function (tid) {
+      if (tid === myTabId) return;
+      var peer = peerTabsMap[tid];
+      if (!peer || (now - Number(peer.local_ts || 0)) > 25000) {
+        delete peerTabsMap[tid];
+        return;
+      }
+      list.push(peer);
+    });
+    list.sort(function (a, b) {
+      if (a.focused !== b.focused) return a.focused ? -1 : 1;
+      return a.idle_seconds - b.idle_seconds;
+    });
+    return list.slice(0, 8);
+  }
+
+  function updateCollisionBanner(otherViewers) {
+    var banner = document.getElementById('liveSubmissionCollisionBanner');
+    if (!banner) return;
+    if (!Array.isArray(otherViewers) || otherViewers.length === 0) {
+      banner.classList.add('d-none');
+      banner.innerHTML = '';
+      return;
+    }
+    var parts = otherViewers.map(function (v) {
+      var tag = v.state === 'calling' ? ' <span class="badge badge-danger">On Call</span>' : ' <span class="badge badge-secondary">Viewing</span>';
+      return '<strong>' + escapeHtml(v.display_name) + '</strong>' + tag;
+    });
+    banner.innerHTML = '<i class="fa fa-eye mr-2"></i><strong>Live Collision Warning:</strong> ' +
+      parts.join(', ') + ' currently ' + (otherViewers.length === 1 ? 'has' : 'have') +
+      ' this submission open. Coordinate before editing or placing duplicate calls.';
+    banner.classList.remove('d-none');
+  }
+
+  function applyServerHeartbeatNotices(data) {
+    if (!data) return;
+    var myCtx = readAuthoritativePageContext();
+    if (myCtx.submission_id) {
+      var bySub = data.collisions_by_submission || {};
+      var viewers = bySub[String(myCtx.submission_id)] || data.other_viewers || [];
+      updateCollisionBanner(viewers);
+    }
+    // Display nudge modal preferentially in visible/focused tab (or leader if all backgrounded)
+    if (!document.hidden || tryAcquireOrRenewLeadership()) {
+      enqueuePendingNudges(data.pending_nudges || []);
+    }
+  }
+
+  function showNextQueuedNudge() {
+    if (currentlyDisplayedNudge || activeNudgeQueue.length === 0) return;
+    currentlyDisplayedNudge = activeNudgeQueue.shift();
+
+    var headerEl = document.getElementById('supervisorNudgeHeader');
+    var titleEl = document.getElementById('supervisorNudgeTitle');
+    var metaEl = document.getElementById('supervisorNudgeMeta');
+    var bodyEl = document.getElementById('supervisorNudgeBody');
+
+    if (titleEl) titleEl.textContent = currentlyDisplayedNudge.title || 'Supervisor Notice';
+    if (metaEl) {
+      metaEl.textContent = 'From: ' + (currentlyDisplayedNudge.sender_name || 'Supervisor') +
+        (currentlyDisplayedNudge.is_broadcast ? ' (Broadcast to Clerks)' : '');
+    }
+    if (bodyEl) bodyEl.textContent = currentlyDisplayedNudge.message || '';
+    if (headerEl) {
+      if (currentlyDisplayedNudge.severity === 'URGENT') {
+        headerEl.className = 'modal-header bg-danger text-white';
+      } else if (currentlyDisplayedNudge.severity === 'INFO') {
+        headerEl.className = 'modal-header bg-info text-white';
+      } else {
+        headerEl.className = 'modal-header bg-warning text-dark';
+      }
+    }
+
+    if (window.jQuery && document.getElementById('supervisorNudgeModal')) {
+      window.jQuery('#supervisorNudgeModal').modal('show');
+    } else {
+      window.alert((currentlyDisplayedNudge.title || 'Supervisor Notice') + '\n\n' + (currentlyDisplayedNudge.message || ''));
+      acknowledgeCurrentNudge();
+    }
+  }
+
+  function enqueuePendingNudges(nudges) {
+    if (!Array.isArray(nudges) || nudges.length === 0) return;
+    nudges.forEach(function (n) {
+      if (!n || !n.id) return;
+      if (currentlyDisplayedNudge && currentlyDisplayedNudge.id === n.id) return;
+      var exists = activeNudgeQueue.some(function (q) { return q.id === n.id; });
+      if (!exists) activeNudgeQueue.push(n);
+    });
+    showNextQueuedNudge();
+  }
+
+  function dismissNudgeLocally(nudgeId) {
+    activeNudgeQueue = activeNudgeQueue.filter(function (q) { return q.id !== nudgeId; });
+    if (currentlyDisplayedNudge && currentlyDisplayedNudge.id === nudgeId) {
+      if (window.jQuery && document.getElementById('supervisorNudgeModal')) {
+        window.jQuery('#supervisorNudgeModal').modal('hide');
+      }
+      currentlyDisplayedNudge = null;
+      window.setTimeout(showNextQueuedNudge, 300);
+    }
+  }
+
+  function acknowledgeCurrentNudge() {
+    var nudge = currentlyDisplayedNudge;
+    if (!nudge) return;
+    var ackBtn = document.getElementById('ackSupervisorNudgeBtn');
+    if (ackBtn) ackBtn.disabled = true;
+
+    fetch('/api/monitoring/nudges/' + encodeURIComponent(nudge.id) + '/ack/', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Accept': 'application/json',
+        'X-CSRFToken': csrfToken
+      }
+    })
+      .catch(function () {})
+      .finally(function () {
+        if (ackBtn) ackBtn.disabled = false;
+        dismissNudgeLocally(nudge.id);
         if (monitorChannel) {
           try {
-            monitorChannel.postMessage({ type: 'TAB_CLOSE', tab_id: myTabId });
-          } catch (e) { }
+            monitorChannel.postMessage({ type: 'NUDGE_ACKED', nudge_id: nudge.id });
+          } catch (e) {}
         }
-      }
+      });
+  }
 
-      function collectAllBrowserTabs() {
-        var now = Date.now();
-        var myTab = buildLocalTabDescriptor();
-        var list = [myTab];
-        Object.keys(peerTabsMap).forEach(function (tid) {
-          if (tid === myTabId) return;
-          var peer = peerTabsMap[tid];
-          if (!peer || (now - Number(peer.local_ts || 0)) > 25000) {
-            delete peerTabsMap[tid];
-            return;
-          }
-          list.push(peer);
-        });
-        list.sort(function (a, b) {
-          if (a.focused !== b.focused) return a.focused ? -1 : 1;
-          return a.idle_seconds - b.idle_seconds;
-        });
-        return list.slice(0, 8);
-      }
+  function maybeLeaderHeartbeatTick(forceNow) {
+    var dwellInput = document.getElementById('clientDwellSecondsInput');
+    if (dwellInput) {
+      dwellInput.value = String(Math.max(0, Math.round((Date.now() - pageOpenedAtMs) / 1000)));
+    }
 
-      function updateCollisionBanner(otherViewers) {
-        var banner = document.getElementById('liveSubmissionCollisionBanner');
-        if (!banner) return;
-        if (!Array.isArray(otherViewers) || otherViewers.length === 0) {
-          banner.classList.add('d-none');
-          banner.innerHTML = '';
-          return;
-        }
-        var parts = otherViewers.map(function (v) {
-          var tag = v.state === 'calling' ? ' <span class="badge badge-danger">On Call</span>' : ' <span class="badge badge-secondary">Viewing</span>';
-          return '<strong>' + escapeHtml(v.display_name) + '</strong>' + tag;
-        });
-        banner.innerHTML = '<i class="fa fa-eye mr-2"></i><strong>Live Collision Warning:</strong> ' +
-          parts.join(', ') + ' currently ' + (otherViewers.length === 1 ? 'has' : 'have') +
-          ' this submission open. Coordinate before editing or placing duplicate calls.';
-        banner.classList.remove('d-none');
-      }
+    broadcastMyTabState();
 
-      function applyServerHeartbeatNotices(data) {
-        if (!data) return;
-        var myCtx = readAuthoritativePageContext();
-        if (myCtx.submission_id) {
-          var bySub = data.collisions_by_submission || {};
-          var viewers = bySub[String(myCtx.submission_id)] || data.other_viewers || [];
-          updateCollisionBanner(viewers);
-        }
-        // Display nudge modal preferentially in visible/focused tab (or leader if all backgrounded)
-        if (!document.hidden || tryAcquireOrRenewLeadership()) {
-          enqueuePendingNudges(data.pending_nudges || []);
-        }
-      }
+    if (!tryAcquireOrRenewLeadership()) {
+      return;
+    }
 
-      function showNextQueuedNudge() {
-        if (currentlyDisplayedNudge || activeNudgeQueue.length === 0) return;
-        currentlyDisplayedNudge = activeNudgeQueue.shift();
+    var tabs = collectAllBrowserTabs();
+    var anyVisible = tabs.some(function (t) { return Boolean(t.visible); });
+    var minIntervalMs = anyVisible ? 19000 : 58000;
+    var now = Date.now();
+    if (!forceNow && (now - lastLeaderSendMs) < minIntervalMs) {
+      return;
+    }
+    lastLeaderSendMs = now;
 
-        var headerEl = document.getElementById('supervisorNudgeHeader');
-        var titleEl = document.getElementById('supervisorNudgeTitle');
-        var metaEl = document.getElementById('supervisorNudgeMeta');
-        var bodyEl = document.getElementById('supervisorNudgeBody');
-
-        if (titleEl) titleEl.textContent = currentlyDisplayedNudge.title || 'Supervisor Notice';
-        if (metaEl) {
-          metaEl.textContent = 'From: ' + (currentlyDisplayedNudge.sender_name || 'Supervisor') +
-            (currentlyDisplayedNudge.is_broadcast ? ' (Broadcast to Clerks)' : '');
-        }
-        if (bodyEl) bodyEl.textContent = currentlyDisplayedNudge.message || '';
-        if (headerEl) {
-          if (currentlyDisplayedNudge.severity === 'URGENT') {
-            headerEl.className = 'modal-header bg-danger text-white';
-          } else if (currentlyDisplayedNudge.severity === 'INFO') {
-            headerEl.className = 'modal-header bg-info text-white';
-          } else {
-            headerEl.className = 'modal-header bg-warning text-dark';
-          }
-        }
-
-        if (window.jQuery && document.getElementById('supervisorNudgeModal')) {
-          window.jQuery('#supervisorNudgeModal').modal('show');
-        } else {
-          window.alert((currentlyDisplayedNudge.title || 'Supervisor Notice') + '\n\n' + (currentlyDisplayedNudge.message || ''));
-          acknowledgeCurrentNudge();
-        }
-      }
-
-      function enqueuePendingNudges(nudges) {
-        if (!Array.isArray(nudges) || nudges.length === 0) return;
-        nudges.forEach(function (n) {
-          if (!n || !n.id) return;
-          if (currentlyDisplayedNudge && currentlyDisplayedNudge.id === n.id) return;
-          var exists = activeNudgeQueue.some(function (q) { return q.id === n.id; });
-          if (!exists) activeNudgeQueue.push(n);
-        });
-        showNextQueuedNudge();
-      }
-
-      function dismissNudgeLocally(nudgeId) {
-        activeNudgeQueue = activeNudgeQueue.filter(function (q) { return q.id !== nudgeId; });
-        if (currentlyDisplayedNudge && currentlyDisplayedNudge.id === nudgeId) {
-          if (window.jQuery && document.getElementById('supervisorNudgeModal')) {
-            window.jQuery('#supervisorNudgeModal').modal('hide');
-          }
-          currentlyDisplayedNudge = null;
-          window.setTimeout(showNextQueuedNudge, 300);
-        }
-      }
-
-      function acknowledgeCurrentNudge() {
-        var nudge = currentlyDisplayedNudge;
-        if (!nudge) return;
-        var ackBtn = document.getElementById('ackSupervisorNudgeBtn');
-        if (ackBtn) ackBtn.disabled = true;
-
-        fetch('/api/monitoring/nudges/' + encodeURIComponent(nudge.id) + '/ack/', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: {
-            'Accept': 'application/json',
-            'X-CSRFToken': csrfToken
-          }
-        })
-          .catch(function () { })
-          .finally(function () {
-            if (ackBtn) ackBtn.disabled = false;
-            dismissNudgeLocally(nudge.id);
-            if (monitorChannel) {
-              try {
-                monitorChannel.postMessage({ type: 'NUDGE_ACKED', nudge_id: nudge.id });
-              } catch (e) { }
-            }
-          });
-      }
-
-      function maybeLeaderHeartbeatTick(forceNow) {
-        var dwellInput = document.getElementById('clientDwellSecondsInput');
-        if (dwellInput) {
-          dwellInput.value = String(Math.max(0, Math.round((Date.now() - pageOpenedAtMs) / 1000)));
-        }
-
-        broadcastMyTabState();
-
-        if (!tryAcquireOrRenewLeadership()) {
-          return;
-        }
-
-        var tabs = collectAllBrowserTabs();
-        var anyVisible = tabs.some(function (t) { return Boolean(t.visible); });
-        var minIntervalMs = anyVisible ? 19000 : 58000;
-        var now = Date.now();
-        if (!forceNow && (now - lastLeaderSendMs) < minIntervalMs) {
-          return;
-        }
-        lastLeaderSendMs = now;
-
-        var primary = tabs[0] || buildLocalTabDescriptor();
-        fetch('/api/monitoring/web-heartbeat/', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: {
-            'Accept': 'application/json',
-            'Content-Type': 'application/json',
-            'X-CSRFToken': csrfToken
-          },
-          body: JSON.stringify({
-            leader_tab_id: myTabId,
-            page_kind: primary.page_kind,
-            page_path: primary.page_path,
-            page_label: primary.page_label,
-            submission_id: primary.submission_id,
-            form_id: primary.form_id,
-            idle_seconds: primary.idle_seconds,
-            tabs: tabs
-          })
-        })
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (data) {
-            if (!data || data.status !== 'ok') return;
-            applyServerHeartbeatNotices(data);
-            if (monitorChannel) {
-              try {
-                monitorChannel.postMessage({
-                  type: 'SERVER_NOTICE',
-                  collisions_by_submission: data.collisions_by_submission || {},
-                  pending_nudges: data.pending_nudges || []
-                });
-              } catch (e) { }
-            }
-          })
-          .catch(function () { });
-      }
-
-      function initLiveClerkPresenceAndNudges() {
+    var primary = tabs[0] || buildLocalTabDescriptor();
+    fetch('/api/monitoring/web-heartbeat/', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'X-CSRFToken': csrfToken
+      },
+      body: JSON.stringify({
+        leader_tab_id: myTabId,
+        page_kind: primary.page_kind,
+        page_path: primary.page_path,
+        page_label: primary.page_label,
+        submission_id: primary.submission_id,
+        form_id: primary.form_id,
+        idle_seconds: primary.idle_seconds,
+        tabs: tabs
+      })
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || data.status !== 'ok') return;
+        applyServerHeartbeatNotices(data);
         if (monitorChannel) {
-          monitorChannel.onmessage = function (ev) {
-            var msg = ev.data || {};
-            if (msg.type === 'TAB_STATE' && msg.tab && msg.tab.tab_id) {
-              msg.tab.local_ts = Date.now();
-              peerTabsMap[msg.tab.tab_id] = msg.tab;
-            } else if (msg.type === 'TAB_CLOSE' && msg.tab_id) {
-              delete peerTabsMap[msg.tab_id];
-            } else if (msg.type === 'SERVER_NOTICE') {
-              applyServerHeartbeatNotices(msg);
-            } else if (msg.type === 'NUDGE_ACKED' && msg.nudge_id) {
-              dismissNudgeLocally(msg.nudge_id);
-            }
-          };
+          try {
+            monitorChannel.postMessage({
+              type: 'SERVER_NOTICE',
+              collisions_by_submission: data.collisions_by_submission || {},
+              pending_nudges: data.pending_nudges || []
+            });
+          } catch (e) {}
         }
+      })
+      .catch(function () {});
+  }
 
-        var markActive = function () { lastInteractionAtMs = Date.now(); };
-        ['mousemove', 'keydown', 'mousedown', 'scroll', 'touchstart'].forEach(function (evName) {
-          window.addEventListener(evName, markActive, { passive: true });
-        });
-
-        window.addEventListener('focus', function () {
-          lastInteractionAtMs = Date.now();
-          broadcastMyTabState();
-        }, { passive: true });
-
-        document.addEventListener('visibilitychange', function () {
-          if (!document.hidden) {
-            lastInteractionAtMs = Date.now();
-          }
-          broadcastMyTabState();
-        });
-
-        window.addEventListener('pagehide', releaseLeadershipIfMine);
-        window.addEventListener('beforeunload', releaseLeadershipIfMine);
-
-        document.addEventListener('submit', function () {
-          var dwellInput = document.getElementById('clientDwellSecondsInput');
-          if (dwellInput) {
-            dwellInput.value = String(Math.max(0, Math.round((Date.now() - pageOpenedAtMs) / 1000)));
-          }
-        });
-
-        var ackBtn = document.getElementById('ackSupervisorNudgeBtn');
-        if (ackBtn) {
-          ackBtn.addEventListener('click', acknowledgeCurrentNudge);
+  function initLiveClerkPresenceAndNudges() {
+    if (monitorChannel) {
+      monitorChannel.onmessage = function (ev) {
+        var msg = ev.data || {};
+        if (msg.type === 'TAB_STATE' && msg.tab && msg.tab.tab_id) {
+          msg.tab.local_ts = Date.now();
+          peerTabsMap[msg.tab.tab_id] = msg.tab;
+        } else if (msg.type === 'TAB_CLOSE' && msg.tab_id) {
+          delete peerTabsMap[msg.tab_id];
+        } else if (msg.type === 'SERVER_NOTICE') {
+          applyServerHeartbeatNotices(msg);
+        } else if (msg.type === 'NUDGE_ACKED' && msg.nudge_id) {
+          dismissNudgeLocally(msg.nudge_id);
         }
-
-        broadcastMyTabState();
-        window.setTimeout(function () { maybeLeaderHeartbeatTick(true); }, 250);
-
-        if (!tabBroadcastTimer) {
-          tabBroadcastTimer = window.setInterval(broadcastMyTabState, 6000);
-        }
-        if (!heartbeatTimer) {
-          heartbeatTimer = window.setInterval(function () { maybeLeaderHeartbeatTick(false); }, 10000);
-        }
-      }
-
-      if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', initCompanionPhone);
-      } else {
-        initCompanionPhone();
-      }
-
-      window.ApolloCompanion = {
-        refreshSubmissionCalls: refreshSubmissionCalls,
-        fetchDeviceStatus: fetchDeviceStatus
       };
-    }) ();
+    }
+
+    var markActive = function () { lastInteractionAtMs = Date.now(); };
+    ['mousemove', 'keydown', 'mousedown', 'scroll', 'touchstart'].forEach(function (evName) {
+      window.addEventListener(evName, markActive, { passive: true });
+    });
+
+    window.addEventListener('focus', function () {
+      lastInteractionAtMs = Date.now();
+      broadcastMyTabState();
+    }, { passive: true });
+
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) {
+        lastInteractionAtMs = Date.now();
+      }
+      broadcastMyTabState();
+    });
+
+    window.addEventListener('pagehide', releaseLeadershipIfMine);
+    window.addEventListener('beforeunload', releaseLeadershipIfMine);
+
+    document.addEventListener('submit', function () {
+      var dwellInput = document.getElementById('clientDwellSecondsInput');
+      if (dwellInput) {
+        dwellInput.value = String(Math.max(0, Math.round((Date.now() - pageOpenedAtMs) / 1000)));
+      }
+    });
+
+    var ackBtn = document.getElementById('ackSupervisorNudgeBtn');
+    if (ackBtn) {
+      ackBtn.addEventListener('click', acknowledgeCurrentNudge);
+    }
+
+    broadcastMyTabState();
+    window.setTimeout(function () { maybeLeaderHeartbeatTick(true); }, 250);
+
+    if (!tabBroadcastTimer) {
+      tabBroadcastTimer = window.setInterval(broadcastMyTabState, 6000);
+    }
+    if (!heartbeatTimer) {
+      heartbeatTimer = window.setInterval(function () { maybeLeaderHeartbeatTick(false); }, 10000);
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initCompanionPhone);
+  } else {
+    initCompanionPhone();
+  }
+
+  window.ApolloCompanion = {
+    refreshSubmissionCalls: refreshSubmissionCalls,
+    fetchDeviceStatus: fetchDeviceStatus
+  };
+})();
 </script>
 {% endif %}
 {%- endmacro %}
