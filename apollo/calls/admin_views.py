@@ -192,6 +192,16 @@ class CompanionCallsAdminView(BaseView):
         elif selected_direction == "OUTGOING":
             calls_query = calls_query.filter(
                 sa.or_(
+                    models.ContactHistory.call_direction.in_(("OUTGOING_WEB", "OUTGOING_DIRECT")),
+                    sa.and_(
+                        models.ContactHistory.call_direction.is_(None),
+                        models.ContactHistory.status.isnot(None),
+                    ),
+                )
+            )
+        elif selected_direction == "OUTGOING_WEB":
+            calls_query = calls_query.filter(
+                sa.or_(
                     models.ContactHistory.call_direction == "OUTGOING_WEB",
                     sa.and_(
                         models.ContactHistory.call_direction.is_(None),
@@ -199,6 +209,8 @@ class CompanionCallsAdminView(BaseView):
                     ),
                 )
             )
+        elif selected_direction == "OUTGOING_DIRECT":
+            calls_query = calls_query.filter(models.ContactHistory.call_direction == "OUTGOING_DIRECT")
         elif selected_direction == "MISSED":
             calls_query = calls_query.filter(
                 models.ContactHistory.call_direction == "INCOMING",

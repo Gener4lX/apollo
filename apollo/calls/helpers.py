@@ -40,7 +40,7 @@ ALLOWED_MIME_PREFIXES = (
 )
 
 VALID_CALL_STATUSES = {"INITIATED", "COMPLETED", "NO_ANSWER", "FAILED", "MISSED"}
-VALID_CALL_DIRECTIONS = {"OUTGOING_WEB", "INCOMING"}
+VALID_CALL_DIRECTIONS = {"OUTGOING_WEB", "OUTGOING_DIRECT", "INCOMING"}
 
 _DIAL_CLEAN_RE = re.compile(r"[^\d+]")
 _BYTE_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
@@ -101,12 +101,14 @@ def trailing_phone_key(raw_phone: Optional[str], length: int = 9) -> str:
 
 
 def validate_call_direction(raw_direction: Optional[str], default: str = "INCOMING") -> str:
-    """Normalize and validate call_direction ('INCOMING' or 'OUTGOING_WEB')."""
+    """Normalize and validate call_direction ('INCOMING', 'OUTGOING_WEB', or 'OUTGOING_DIRECT')."""
     if not raw_direction:
         return default
     normalized = str(raw_direction).strip().upper()
     if normalized == "OUTGOING":
         normalized = "OUTGOING_WEB"
+    elif normalized in ("OUTGOING_PHONE", "DIRECT_OUTGOING"):
+        normalized = "OUTGOING_DIRECT"
     elif normalized == "MISSED":
         normalized = "INCOMING"
     if normalized not in VALID_CALL_DIRECTIONS:

@@ -356,7 +356,8 @@ class ContactHistory(BaseModel):
     )
 
     CALL_DIRECTIONS = (
-        ('OUTGOING_WEB', _('Outgoing')),
+        ('OUTGOING_WEB', _('Outgoing (Web)')),
+        ('OUTGOING_DIRECT', _('Outgoing (Phone)')),
         ('INCOMING', _('Incoming')),
     )
 

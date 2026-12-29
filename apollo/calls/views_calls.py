@@ -1211,7 +1211,7 @@ def _match_observer_and_submission_by_phone(
 @route(bp, "/api/calls/sync", strict_slashes=False, methods=["POST"])
 @csrf.exempt
 def sync_incoming_call():
-    """Persist an incoming (answered or missed) phone call and optional recording under the paired clerk account."""
+    """Persist an incoming or direct-phone outgoing call and optional recording under the paired clerk account."""
     device = _authenticate_device()
     if device is None:
         return _device_unpaired_401()
@@ -1233,7 +1233,12 @@ def sync_incoming_call():
         except (TypeError, ValueError):
             return jsonify({"status": "error", "message": _("Invalid duration_seconds.")}), HTTPStatus.BAD_REQUEST
 
-    default_status = "COMPLETED" if duration_seconds > 0 else "MISSED"
+    if duration_seconds > 0:
+        default_status = "COMPLETED"
+    elif call_direction == "OUTGOING_DIRECT":
+        default_status = "NO_ANSWER"
+    else:
+        default_status = "MISSED"
     try:
         call_status = validate_call_status(form_data.get("call_status") or default_status)
     except ValueError as exc:
@@ -1257,14 +1262,20 @@ def sync_incoming_call():
         ).first()
 
     if existing_call is None:
-        window_start = started_at - timedelta(seconds=4)
-        window_end = started_at + timedelta(seconds=4)
+        window_seconds = 15 if call_direction == "OUTGOING_DIRECT" else 4
+        window_start = started_at - timedelta(seconds=window_seconds)
+        window_end = started_at + timedelta(seconds=window_seconds)
+        matching_directions = (
+            ("OUTGOING_DIRECT", "OUTGOING_WEB")
+            if call_direction == "OUTGOING_DIRECT"
+            else (call_direction,)
+        )
         candidates = (
             models.ContactHistory.query.filter(
                 models.ContactHistory.user_id == clerk.id,
-                models.ContactHistory.call_direction == call_direction,
-                models.ContactHistory.started_at >= window_start,
-                models.ContactHistory.started_at <= window_end,
+                models.ContactHistory.call_direction.in_(matching_directions),
+                sa.func.coalesce(models.ContactHistory.started_at, models.ContactHistory.created) >= window_start,
+                sa.func.coalesce(models.ContactHistory.started_at, models.ContactHistory.created) <= window_end,
             )
             .all()
         )
@@ -1351,6 +1362,20 @@ def sync_incoming_call():
         call_record.audio_file_size = file_size
 
     db.session.commit()
+    log_clerk_activity(
+        clerk,
+        action_type="CALL_SYNCED",
+        submission_id=call_record.submission_id,
+        participant_id=call_record.participant_id,
+        summary=f"Synced {call_direction.lower()} call ({caller_phone}, {duration_seconds}s)",
+        details={
+            "call_id": call_record.id,
+            "direction": call_record.call_direction,
+            "status": call_record.status,
+            "duration_seconds": duration_seconds,
+            "has_audio": call_record.has_audio,
+        },
+    )
 
     return jsonify(
         {
