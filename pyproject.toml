@@ -1,8 +1,8 @@
 [tool.poetry]
 name = "apollo"
-version = "2024.10"
+version = "2026.12"
 description = "A robust data collection and analysis tool to document political processes"
-authors = ["Tim Akinbo <takinbo@timbaobjects.com>"]
+authors = ["Firaol Seifu firaol@cecoe.org | Tim Akinbo <takinbo@timbaobjects.com>"]
 license = "GPL-3.0-only"
 readme = "README.md"
 repository = "https://github.com/nditech/apollo"
